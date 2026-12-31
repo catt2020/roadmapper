@@ -26,7 +26,7 @@ button.secondary{background:#e8eef6;color:#173b68}button.danger{background:#a92d
 </style>
 </head>
 <body>
-<header><h1>RoadMapper</h1><p>Find roads and highlight them on a map of the United States.</p></header>
+<header><h1>RoadMapper</h1><p>Find roads and highlight them on a map of the United States. Version 3</p></header>
 <main>
 <section class="panel">
 <label for="road">Road, highway, city or county name</label>
@@ -65,7 +65,7 @@ function drawList(){
  roadList.innerHTML='';
  items.forEach((it,i)=>{
   const li=document.createElement('li'),dot=document.createElement('span'),name=document.createElement('span'),del=document.createElement('button');
-  dot.className='swatch';dot.style.background=it.color;name.className='roadname';name.textContent=it.name+' — '+it.place;
+  dot.className='swatch';dot.style.background=it.color;name.className='roadname';name.textContent=[it.name,it.place].filter(Boolean).join(' — ');
   del.className='danger';del.textContent='Remove';del.style.padding='6px 9px';del.onclick=()=>{map.removeLayer(it.layer);items.splice(i,1);save();drawList()};
   li.append(dot,name,del);roadList.append(li);
  });
@@ -88,6 +88,15 @@ function roadFilters(name,state){
  if(/^(state route|state highway|sr)$/.test(kind))return [stateRef,byName];
  return [ref(kind),byName];
 }
+// Returns the outline of a city, town or county, or null if the text is not one.
+async function placeOutline(q){
+ const r=await fetch('https://nominatim.openstreetmap.org/search?format=jsonv2&countrycodes=us&limit=1&polygon_geojson=1&polygon_threshold=0.001&q='+encodeURIComponent(q),{headers:{'Accept-Language':'en'}});
+ if(!r.ok)throw Error('Location search failed');
+ const hit=(await r.json())[0];
+ if(!hit||!/^(city|town|village|municipality|borough|county)$/.test(hit.addresstype))return null;
+ const g=hit.geojson,rings=g.type==='Polygon'?g.coordinates:g.type==='MultiPolygon'?g.coordinates.flat():null;
+ return rings&&rings.map(ring=>ring.map(([lon,lat])=>[lat,lon]));
+}
 async function overpass(query){
  const r=await fetch('https://overpass-api.de/api/interpreter',{method:'POST',body:query});
  if(!r.ok)throw Error('Road search service is busy. Please try again shortly.');
@@ -97,9 +106,15 @@ async function overpass(query){
 }
 document.getElementById('add').onclick=async()=>{
  const name=document.getElementById('road').value.trim(),place=document.getElementById('place').value.trim(),color=document.getElementById('color').value;
- if(!name||!place){say('Please enter both a road name and a location.');return}
- const btn=document.getElementById('add');btn.disabled=true;say('Searching for the location and road…');
+ if(!name){say('Please enter a road, city or county name.');return}
+ const btn=document.getElementById('add');btn.disabled=true;say('Searching…');
  try{
+  const outline=/\d/.test(name)?null:await placeOutline([name,place].filter(Boolean).join(', '));
+  if(outline){
+   const layer=drawRoad(outline,color);map.fitBounds(layer.getBounds().pad(.15));
+   items.push({name,place,color,lines:outline,layer});const ok=save();drawList();say(ok?'Added the outline of that area.':'Area added, but this browser could not save it.');return;
+  }
+  if(!place)throw Error('Add a location, such as a state, to search for a road.');
   const loc=await geocode(place);if(!loc.length)throw Error('Could not find that location. Try adding the state or country.');
   const bb=loc[0].boundingbox.map(Number),south=bb[0],north=bb[1],west=bb[2],east=bb[3];
   const box=`(${south},${west},${north},${east})`;
