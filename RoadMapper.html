@@ -1,0 +1,98 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>RoadMapper</title>
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+<style>
+:root{font-family:system-ui,-apple-system,Segoe UI,sans-serif;color:#172033;background:#f4f6fa}
+*{box-sizing:border-box}body{margin:0}header{background:#173b68;color:white;padding:16px 18px}
+h1{margin:0;font-size:25px}header p{margin:4px 0 0;color:#d9e8fb;font-size:14px}
+main{max-width:1200px;margin:auto;padding:14px;display:grid;grid-template-columns:340px 1fr;gap:14px}
+.panel{background:white;border:1px solid #dce2eb;border-radius:12px;padding:14px;box-shadow:0 2px 8px #16243a0a}
+label{display:block;font-weight:650;font-size:14px;margin:10px 0 5px}
+input,button{font:inherit}input[type=text]{width:100%;padding:10px;border:1px solid #b9c5d5;border-radius:8px}
+button{border:0;border-radius:8px;padding:10px 12px;background:#1768b2;color:white;font-weight:650;cursor:pointer}
+button.secondary{background:#e8eef6;color:#173b68}button.danger{background:#a92d3a}
+.actions{display:flex;gap:8px;flex-wrap:wrap;margin-top:12px}.actions button{flex:1}
+#map{height:68vh;min-height:440px;border-radius:12px;border:1px solid #cbd5e1}
+#status{font-size:13px;color:#526174;margin-top:10px;min-height:36px}
+#roads{list-style:none;padding:0;margin:10px 0 0}
+#roads li{display:flex;align-items:center;gap:8px;border-top:1px solid #edf0f5;padding:9px 0;font-size:14px}
+.swatch{width:14px;height:14px;border-radius:50%;flex:none}.roadname{flex:1;min-width:0;overflow-wrap:anywhere}
+.small{font-size:12px;color:#64748b;margin-top:10px;line-height:1.4}
+@media(max-width:760px){main{grid-template-columns:1fr}#map{height:55vh;min-height:350px}}
+</style>
+</head>
+<body>
+<header><h1>RoadMapper</h1><p>Find roads and highlight them on a map of the United States.</p></header>
+<main>
+<section class="panel">
+<label for="road">Road, highway, city or county name</label>
+<input id="road" type="text" placeholder="Example: Highway 31">
+<label for="place">Location (city, county or state)</label>
+<input id="place" type="text" placeholder="Example: Tennessee">
+<label for="color">Highlight color</label>
+<input id="color" type="color" value="#e53935" style="width:100%;height:42px;border:0;background:transparent">
+<div class="actions"><button id="add">Find &amp; add road</button></div>
+<div id="status">Enter a road name and location, then tap Find &amp; add road.</div>
+<h3 style="font-size:16px;margin:14px 0 4px">Your highlighted roads</h3>
+<ul id="roads"></ul>
+<div class="actions">
+<button class="secondary" id="fit">Show all</button>
+<button class="secondary" id="clear">Clear all</button>
+</div>
+<div class="actions">
+<button class="secondary" id="export">Export map HTML</button>
+<button class="secondary" id="backup">Save list (JSON)</button>
+</div>
+<div class="small">Road data and map tiles are provided by OpenStreetMap contributors. Searches need an internet connection. Your list is saved in this browser on this device.</div>
+</section>
+<section class="panel" style="padding:8px"><div id="map"></div></section>
+</main>
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script>
+const map=L.map('map').setView([37.8,-96],4);
+L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png',{maxZoom:19,attribution:'&copy; OpenStreetMap contributors'}).addTo(map);
+const roadList=document.getElementById('roads'),statusEl=document.getElementById('status');
+let items=[];
+function say(s){statusEl.textContent=s}
+function save(){try{localStorage.setItem('roadmapper-items',JSON.stringify(items))}catch(e){}}
+function drawList(){
+ roadList.innerHTML='';
+ items.forEach((it,i)=>{
+  const li=document.createElement('li'),dot=document.createElement('span'),name=document.createElement('span'),del=document.createElement('button');
+  dot.className='swatch';dot.style.background=it.color;name.className='roadname';name.textContent=it.name+' — '+it.place;
+  del.className='danger';del.textContent='Remove';del.style.padding='6px 9px';del.onclick=()=>{map.removeLayer(it.layer);items.splice(i,1);save();drawList()};
+  li.append(dot,name,del);roadList.append(li);
+ });
+}
+async function geocode(q){
+ const u='https://nominatim.openstreetmap.org/search?format=jsonv2&limit=1&q='+encodeURIComponent(q);
+ const r=await fetch(u,{headers:{'Accept-Language':'en'}});if(!r.ok)throw Error('Location search failed');return r.json();
+}
+document.getElementById('add').onclick=async()=>{
+ const name=document.getElementById('road').value.trim(),place=document.getElementById('place').value.trim(),color=document.getElementById('color').value;
+ if(!name||!place){say('Please enter both a road name and a location.');return}
+ const btn=document.getElementById('add');btn.disabled=true;say('Searching for the location and road…');
+ try{
+  const loc=await geocode(place);if(!loc.length)throw Error('Could not find that location. Try adding the state or country.');
+  const bb=loc[0].boundingbox.map(Number),south=bb[0],north=bb[1],west=bb[2],east=bb[3];
+  const query=`[out:json][timeout:25];(way["highway"]["name"~"${name.replace(/[.*+?^${}()|[\]\\]/g,'\\$&')}",i](${south},${west},${north},${east});way["highway"]["ref"~"${name.replace(/[.*+?^${}()|[\]\\]/g,'\\$&')}",i](${south},${west},${north},${east}););out geom;`;
+  const resp=await fetch('https://overpass-api.de/api/interpreter',{method:'POST',body:query});if(!resp.ok)throw Error('Road search service is busy. Please try again shortly.');
+  const data=await resp.json(),layers=[];
+  data.elements.forEach(el=>{if(el.geometry&&el.geometry.length>1){const pts=el.geometry.map(p=>[p.lat,p.lon]);layers.push(L.polyline(pts,{color,weight:5,opacity:.9}).addTo(map));}});
+  if(!layers.length)throw Error('No matching road segments were found in that area. Try a shorter road name or a nearby city/county.');
+  const group=L.featureGroup(layers).addTo(map);map.fitBounds(group.getBounds().pad(.15));
+  items.push({name,place,color,layer:group});save();drawList();say(`Added ${layers.length} matching road segment(s). You can add another road.`);
+ }catch(e){say(e.message||'Something went wrong. Please try again.')}finally{btn.disabled=false}
+};
+document.getElementById('fit').onclick=()=>{if(items.length)map.fitBounds(L.featureGroup(items.map(x=>x.layer)).getBounds().pad(.12));else map.setView([37.8,-96],4)};
+document.getElementById('clear').onclick=()=>{items.forEach(x=>map.removeLayer(x.layer));items=[];save();drawList();say('All highlighted roads cleared.')};
+document.getElementById('backup').onclick=()=>{const blob=new Blob([JSON.stringify(items.map(({name,place,color})=>({name,place,color})),null,2)],{type:'application/json'});download(blob,'roadmapper-backup.json')};
+function download(blob,name){const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000)}
+document.getElementById('export').onclick=()=>{const blob=new Blob([document.documentElement.outerHTML],{type:'text/html'});download(blob,'RoadMapper.html')};
+try{const old=JSON.parse(localStorage.getItem('roadmapper-items')||'[]');if(old.length)say('Your previous list was saved, but re-add roads after opening this page to redraw them.')}catch(e){}
+</script>
+</body></html>
