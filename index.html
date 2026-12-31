@@ -58,7 +58,9 @@ L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png',{maxZoom:19,att
 const roadList=document.getElementById('roads'),statusEl=document.getElementById('status');
 let items=[];
 function say(s){statusEl.textContent=s}
-function save(){try{localStorage.setItem('roadmapper-items',JSON.stringify(items))}catch(e){}}
+// Save each road's shape, not the live map layer, so it can be redrawn later.
+function save(){try{localStorage.setItem('roadmapper-items',JSON.stringify(items.map(({name,place,color,lines})=>({name,place,color,lines}))));return true}catch(e){return false}}
+function drawRoad(lines,color){return L.featureGroup(lines.map(pts=>L.polyline(pts,{color,weight:2.5,opacity:1}))).addTo(map)}
 function drawList(){
  roadList.innerHTML='';
  items.forEach((it,i)=>{
@@ -69,8 +71,29 @@ function drawList(){
  });
 }
 async function geocode(q){
- const u='https://nominatim.openstreetmap.org/search?format=jsonv2&limit=1&q='+encodeURIComponent(q);
+ const u='https://nominatim.openstreetmap.org/search?format=jsonv2&addressdetails=1&limit=1&q='+encodeURIComponent(q);
  const r=await fetch(u,{headers:{'Accept-Language':'en'}});if(!r.ok)throw Error('Location search failed');return r.json();
+}
+// A highway number is matched against the road's route number (ref), which covers its whole length.
+function roadFilters(name,state){
+ const byName=`["name"~"${name.replace(/[.*+?^${}()|[\]\\]/g,'\\\\$&').replace(/"/g,'\\"')}",i]`;
+ const m=name.match(/^(interstate|i|u\.?s\.?(?: highway| hwy| route)?|highway|hwy|route|state route|state highway|sr|[a-z]{2})[\s.-]*(\d+[a-z]?)$/i);
+ if(!m)return [byName];
+ const kind=m[1].toLowerCase(),num=m[2];
+ const ref=p=>`["ref"~"(^|;) *(${p})[ -]?${num} *(;|$)",i]`;
+ const stateRef=ref(state?`SR|SH|${state}`:'SR|SH');
+ if(kind==='i'||kind==='interstate')return [ref('I'),byName];
+ if(kind.replace(/\./g,'').startsWith('us'))return [ref('US'),byName];
+ if(/^(highway|hwy|route)$/.test(kind))return [ref('US'),stateRef,byName];
+ if(/^(state route|state highway|sr)$/.test(kind))return [stateRef,byName];
+ return [ref(kind),byName];
+}
+async function overpass(query){
+ const r=await fetch('https://overpass-api.de/api/interpreter',{method:'POST',body:query});
+ if(!r.ok)throw Error('Road search service is busy. Please try again shortly.');
+ const d=await r.json();
+ if(d.remark)throw Error('That search was too big to finish. Try a smaller location.');
+ return d;
 }
 document.getElementById('add').onclick=async()=>{
  const name=document.getElementById('road').value.trim(),place=document.getElementById('place').value.trim(),color=document.getElementById('color').value;
@@ -79,13 +102,18 @@ document.getElementById('add').onclick=async()=>{
  try{
   const loc=await geocode(place);if(!loc.length)throw Error('Could not find that location. Try adding the state or country.');
   const bb=loc[0].boundingbox.map(Number),south=bb[0],north=bb[1],west=bb[2],east=bb[3];
-  const query=`[out:json][timeout:25];(way["highway"]["name"~"${name.replace(/[.*+?^${}()|[\]\\]/g,'\\$&')}",i](${south},${west},${north},${east});way["highway"]["ref"~"${name.replace(/[.*+?^${}()|[\]\\]/g,'\\$&')}",i](${south},${west},${north},${east}););out geom;`;
-  const resp=await fetch('https://overpass-api.de/api/interpreter',{method:'POST',body:query});if(!resp.ok)throw Error('Road search service is busy. Please try again shortly.');
-  const data=await resp.json(),layers=[];
-  data.elements.forEach(el=>{if(el.geometry&&el.geometry.length>1){const pts=el.geometry.map(p=>[p.lat,p.lon]);layers.push(L.polyline(pts,{color,weight:5,opacity:.9}).addTo(map));}});
-  if(!layers.length)throw Error('No matching road segments were found in that area. Try a shorter road name or a nearby city/county.');
-  const group=L.featureGroup(layers).addTo(map);map.fitBounds(group.getBounds().pad(.15));
-  items.push({name,place,color,layer:group});save();drawList();say(`Added ${layers.length} matching road segment(s). You can add another road.`);
+  const box=`(${south},${west},${north},${east})`;
+  const state=((loc[0].address||{})['ISO3166-2-lvl4']||'').split('-')[1];
+  let data={elements:[]};
+  for(const filter of roadFilters(name,state)){
+   data=await overpass(`[out:json][timeout:60];way["highway"]${filter}${box};out geom;`);
+   if(data.elements.length)break;
+  }
+  const lines=data.elements.filter(el=>el.geometry&&el.geometry.length>1).map(el=>el.geometry.map(p=>[+p.lat.toFixed(5),+p.lon.toFixed(5)]));
+  if(!lines.length)throw Error('No matching road segments were found in that area. Try a shorter road name or a nearby city/county.');
+  const group=drawRoad(lines,color);
+map.fitBounds(group.getBounds().pad(.15));
+  items.push({name,place,color,lines,layer:group});const saved=save();drawList();say(saved?`Added ${lines.length} matching road segment(s). You can add another road.`:'Road added, but this browser could not save it. Saved storage may be full or turned off.');
  }catch(e){say(e.message||'Something went wrong. Please try again.')}finally{btn.disabled=false}
 };
 document.getElementById('fit').onclick=()=>{if(items.length)map.fitBounds(L.featureGroup(items.map(x=>x.layer)).getBounds().pad(.12));else map.setView([37.8,-96],4)};
@@ -93,6 +121,9 @@ document.getElementById('clear').onclick=()=>{items.forEach(x=>map.removeLayer(x
 document.getElementById('backup').onclick=()=>{const blob=new Blob([JSON.stringify(items.map(({name,place,color})=>({name,place,color})),null,2)],{type:'application/json'});download(blob,'roadmapper-backup.json')};
 function download(blob,name){const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000)}
 document.getElementById('export').onclick=()=>{const blob=new Blob([document.documentElement.outerHTML],{type:'text/html'});download(blob,'RoadMapper.html')};
-try{const old=JSON.parse(localStorage.getItem('roadmapper-items')||'[]');if(old.length)say('Your previous list was saved, but re-add roads after opening this page to redraw them.')}catch(e){}
+try{
+ items=JSON.parse(localStorage.getItem('roadmapper-items')||'[]').filter(it=>it.lines).map(it=>({...it,layer:drawRoad(it.lines,it.color)}));
+ if(items.length){drawList();document.getElementById('fit').onclick();say('Your saved roads are back on the map.')}
+}catch(e){say('Your saved roads could not be loaded.')}
 </script>
 </body></html>
