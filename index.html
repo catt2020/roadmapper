@@ -26,7 +26,7 @@ button.secondary{background:#e8eef6;color:#173b68}button.danger{background:#a92d
 </style>
 </head>
 <body>
-<header><h1>RoadMapper</h1><p>Find roads and highlight them on a map of the United States. Version 5</p></header>
+<header><h1>RoadMapper</h1><p>Find roads and highlight them on a map of the United States. Version 6</p></header>
 <main>
 <section class="panel">
 <label for="road">Road, highway, city or county name</label>
@@ -46,6 +46,8 @@ button.secondary{background:#e8eef6;color:#173b68}button.danger{background:#a92d
 <div class="actions">
 <button class="secondary" id="export">Export map HTML</button>
 <button class="secondary" id="backup">Save list (JSON)</button>
+<button class="secondary" id="load">Load list</button>
+<input id="file" type="file" accept=".json,application/json" hidden>
 </div>
 <div class="small">Road data and map tiles are provided by OpenStreetMap contributors. Searches need an internet connection. Your list is saved in this browser on this device.</div>
 </section>
@@ -100,17 +102,20 @@ async function placeOutline(q){
  const g=hit.geojson,rings=g.type==='Polygon'?g.coordinates:g.type==='MultiPolygon'?g.coordinates.flat():null;
  return rings&&rings.map(ring=>ring.map(([lon,lat])=>[lat,lon]));
 }
-// Follows a named road's route number, keeping only stretches that connect to the named part.
+// Follows each named stretch along its own route number, for as long as the road stays connected.
 async function followRoute(named,box){
- const count={};let total=0;
- named.forEach(w=>{const r=((w.tags||{}).ref||'').split(';')[0].trim();if(r){count[r]=(count[r]||0)+1;total++}});
- const refs=Object.keys(count).filter(r=>count[r]>=total/4&&/^[A-Z]+[ -]?\d+[A-Z]?$/.test(r));
+ const refsOf=w=>((w.tags||{}).ref||'').split(';').map(r=>r.trim());
+ const main=w=>{const r=refsOf(w)[0];return /^[A-Z]+[ -]?\d+[A-Z]?$/.test(r)?r:''};
+ const refs=[...new Set(named.map(main).filter(Boolean))];
  if(!refs.length)return named;
  const more=await overpass(`[out:json][timeout:60];way["highway"]["ref"~"(^|;) *(${refs.join('|')}) *(;|$)"]${box};out geom;`);
  const key=p=>p.lat+','+p.lon,at={};
  more.elements.forEach(w=>(w.geometry||[]).forEach(p=>(at[key(p)]=at[key(p)]||[]).push(w)));
- const found=new Map(named.map(w=>[w.id,w])),queue=[...named];
- while(queue.length){for(const p of queue.pop().geometry||[])for(const w of at[key(p)]||[])if(!found.has(w.id)){found.set(w.id,w);queue.push(w)}}
+ const found=new Map(named.map(w=>[w.id,w]));
+ for(const ref of refs){
+  const queue=named.filter(w=>main(w)===ref),seen=new Set(queue.map(w=>w.id));
+  while(queue.length){for(const p of queue.pop().geometry||[])for(const w of at[key(p)]||[])if(!seen.has(w.id)&&refsOf(w).includes(ref)){seen.add(w.id);found.set(w.id,w);queue.push(w)}}
+ }
  return [...found.values()];
 }
 async function overpass(query){
@@ -153,7 +158,17 @@ map.fitBounds(group.getBounds().pad(.15));
 };
 document.getElementById('fit').onclick=()=>{if(items.length)map.fitBounds(L.featureGroup(items.map(x=>x.layer)).getBounds().pad(.12));else map.setView([37.8,-96],4)};
 document.getElementById('clear').onclick=()=>{items.forEach(x=>map.removeLayer(x.layer));items=[];save();drawList();say('All highlighted roads cleared.')};
-document.getElementById('backup').onclick=()=>{const blob=new Blob([JSON.stringify(items.map(({name,place,color})=>({name,place,color})),null,2)],{type:'application/json'});download(blob,'roadmapper-backup.json')};
+document.getElementById('backup').onclick=()=>{const blob=new Blob([JSON.stringify(items.map(({name,place,color,lines})=>({name,place,color,lines})))],{type:'application/json'});download(blob,'roadmapper-backup.json')};
+document.getElementById('load').onclick=()=>document.getElementById('file').click();
+document.getElementById('file').onchange=async e=>{
+ const file=e.target.files[0];if(!file)return;
+ try{
+  const added=JSON.parse(await file.text()).filter(it=>Array.isArray(it.lines)).map(it=>({...it,layer:drawRoad(it.lines,it.color)}));
+  if(!added.length)throw Error();
+  items.push(...added);const ok=save();drawList();document.getElementById('fit').onclick();say(ok?'Your list was loaded.':'List loaded, but this browser could not save it.');
+ }catch(err){say('That file could not be loaded.')}
+ e.target.value='';
+};
 function download(blob,name){const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000)}
 document.getElementById('export').onclick=()=>{const blob=new Blob([document.documentElement.outerHTML],{type:'text/html'});download(blob,'RoadMapper.html')};
 try{
