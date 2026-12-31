@@ -26,7 +26,7 @@ button.secondary{background:#e8eef6;color:#173b68}button.danger{background:#a92d
 </style>
 </head>
 <body>
-<header><h1>RoadMapper</h1><p>Find roads and highlight them on a map of the United States. Version 3</p></header>
+<header><h1>RoadMapper</h1><p>Find roads and highlight them on a map of the United States. Version 5</p></header>
 <main>
 <section class="panel">
 <label for="road">Road, highway, city or county name</label>
@@ -70,8 +70,11 @@ function drawList(){
   li.append(dot,name,del);roadList.append(li);
  });
 }
+const STATES={AL:'Alabama',AK:'Alaska',AZ:'Arizona',AR:'Arkansas',CA:'California',CO:'Colorado',CT:'Connecticut',DE:'Delaware',FL:'Florida',GA:'Georgia',HI:'Hawaii',ID:'Idaho',IL:'Illinois',IN:'Indiana',IA:'Iowa',KS:'Kansas',KY:'Kentucky',LA:'Louisiana',ME:'Maine',MD:'Maryland',MA:'Massachusetts',MI:'Michigan',MN:'Minnesota',MS:'Mississippi',MO:'Missouri',MT:'Montana',NE:'Nebraska',NV:'Nevada',NH:'New Hampshire',NJ:'New Jersey',NM:'New Mexico',NY:'New York',NC:'North Carolina',ND:'North Dakota',OH:'Ohio',OK:'Oklahoma',OR:'Oregon',PA:'Pennsylvania',RI:'Rhode Island',SC:'South Carolina',SD:'South Dakota',TN:'Tennessee',TX:'Texas',UT:'Utah',VT:'Vermont',VA:'Virginia',WA:'Washington',WV:'West Virginia',WI:'Wisconsin',WY:'Wyoming',DC:'District of Columbia'};
+// "Franklin, TN" or "TN" becomes the full state name.
+function fullState(q){return q.replace(/(^|,\s*|\s)([a-z]{2})$/i,(all,sep,c)=>STATES[c.toUpperCase()]?sep+STATES[c.toUpperCase()]:all)}
 async function geocode(q){
- const u='https://nominatim.openstreetmap.org/search?format=jsonv2&addressdetails=1&limit=1&q='+encodeURIComponent(q);
+ const u='https://nominatim.openstreetmap.org/search?format=jsonv2&addressdetails=1&countrycodes=us&limit=1&q='+encodeURIComponent(q);
  const r=await fetch(u,{headers:{'Accept-Language':'en'}});if(!r.ok)throw Error('Location search failed');return r.json();
 }
 // A highway number is matched against the road's route number (ref), which covers its whole length.
@@ -97,6 +100,19 @@ async function placeOutline(q){
  const g=hit.geojson,rings=g.type==='Polygon'?g.coordinates:g.type==='MultiPolygon'?g.coordinates.flat():null;
  return rings&&rings.map(ring=>ring.map(([lon,lat])=>[lat,lon]));
 }
+// Follows a named road's route number, keeping only stretches that connect to the named part.
+async function followRoute(named,box){
+ const count={};let total=0;
+ named.forEach(w=>{const r=((w.tags||{}).ref||'').split(';')[0].trim();if(r){count[r]=(count[r]||0)+1;total++}});
+ const refs=Object.keys(count).filter(r=>count[r]>=total/4&&/^[A-Z]+[ -]?\d+[A-Z]?$/.test(r));
+ if(!refs.length)return named;
+ const more=await overpass(`[out:json][timeout:60];way["highway"]["ref"~"(^|;) *(${refs.join('|')}) *(;|$)"]${box};out geom;`);
+ const key=p=>p.lat+','+p.lon,at={};
+ more.elements.forEach(w=>(w.geometry||[]).forEach(p=>(at[key(p)]=at[key(p)]||[]).push(w)));
+ const found=new Map(named.map(w=>[w.id,w])),queue=[...named];
+ while(queue.length){for(const p of queue.pop().geometry||[])for(const w of at[key(p)]||[])if(!found.has(w.id)){found.set(w.id,w);queue.push(w)}}
+ return [...found.values()];
+}
 async function overpass(query){
  const r=await fetch('https://overpass-api.de/api/interpreter',{method:'POST',body:query});
  if(!r.ok)throw Error('Road search service is busy. Please try again shortly.');
@@ -105,7 +121,10 @@ async function overpass(query){
  return d;
 }
 document.getElementById('add').onclick=async()=>{
- const name=document.getElementById('road').value.trim(),place=document.getElementById('place').value.trim(),color=document.getElementById('color').value;
+ let name=document.getElementById('road').value.trim(),place=fullState(document.getElementById('place').value.trim());const color=document.getElementById('color').value;
+ // Also accept a state typed at the end of the first box, as in "Murfreesboro Road TN".
+ const tail=name.match(/^(.*?)[,\s]+([A-Z]{2})$/);
+ if(!place&&tail&&STATES[tail[2]]){name=tail[1];place=STATES[tail[2]]}
  if(!name){say('Please enter a road, city or county name.');return}
  const btn=document.getElementById('add');btn.disabled=true;say('Searching…');
  try{
@@ -116,19 +135,20 @@ document.getElementById('add').onclick=async()=>{
   }
   if(!place)throw Error('Add a location, such as a state, to search for a road.');
   const loc=await geocode(place);if(!loc.length)throw Error('Could not find that location. Try adding the state or country.');
-  const bb=loc[0].boundingbox.map(Number),south=bb[0],north=bb[1],west=bb[2],east=bb[3];
+  const bb=loc[0].boundingbox.map(Number),south=bb[0]-.1,north=bb[1]+.1,west=bb[2]-.1,east=bb[3]+.1; // margin keeps short dips over a state line
   const box=`(${south},${west},${north},${east})`;
   const state=((loc[0].address||{})['ISO3166-2-lvl4']||'').split('-')[1];
   let data={elements:[]};
   for(const filter of roadFilters(name,state)){
    data=await overpass(`[out:json][timeout:60];way["highway"]${filter}${box};out geom;`);
-   if(data.elements.length)break;
+   if(data.elements.length){if(filter.startsWith('["name"'))data={elements:await followRoute(data.elements,box)};break}
   }
   const lines=data.elements.filter(el=>el.geometry&&el.geometry.length>1).map(el=>el.geometry.map(p=>[+p.lat.toFixed(5),+p.lon.toFixed(5)]));
   if(!lines.length)throw Error('No matching road segments were found in that area. Try a shorter road name or a nearby city/county.');
   const group=drawRoad(lines,color);
 map.fitBounds(group.getBounds().pad(.15));
-  items.push({name,place,color,lines,layer:group});const saved=save();drawList();say(saved?`Added ${lines.length} matching road segment(s). You can add another road.`:'Road added, but this browser could not save it. Saved storage may be full or turned off.');
+  items.push({name,place,color,lines,layer:group});const saved=save();drawList();
+  say(saved?`Added ${lines.length} matching road segment(s).`:'Road added, but this browser could not save it. Saved storage may be full or turned off.');
  }catch(e){say(e.message||'Something went wrong. Please try again.')}finally{btn.disabled=false}
 };
 document.getElementById('fit').onclick=()=>{if(items.length)map.fitBounds(L.featureGroup(items.map(x=>x.layer)).getBounds().pad(.12));else map.setView([37.8,-96],4)};
