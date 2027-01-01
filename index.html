@@ -26,7 +26,7 @@ button.secondary{background:#e8eef6;color:#173b68}button.danger{background:#a92d
 </style>
 </head>
 <body>
-<header><h1>RoadMapper</h1><p>Find roads and highlight them on a map of the United States. Version 16</p></header>
+<header><h1>RoadMapper</h1><p>Find roads and highlight them on a map of the United States. Version 18</p></header>
 <main>
 <section class="panel">
 <label for="road">Road, highway, city or county name</label>
@@ -44,6 +44,9 @@ button.secondary{background:#e8eef6;color:#173b68}button.danger{background:#a92d
 <button class="secondary" id="clear">Clear all</button>
 <button class="secondary" id="undo">Undo</button>
 <button class="secondary" id="connect">Connect two spots</button>
+<button class="secondary" id="copymine">Copy my map link</button>
+<button class="secondary" id="copyblank">Copy blank map link</button>
+<button class="secondary" id="keep" hidden>Save these roads on this device</button>
 </div>
 <div class="actions">
 <button class="secondary" id="export">Export map HTML</button>
@@ -65,8 +68,9 @@ function say(s){statusEl.textContent=s}
 // Save each road's shape, not the live map layer, so it can be redrawn later.
 // Every change passes through save(), so it also records what Undo should go back to.
 let undoStack=[],current='[]';
+const linked=location.hash.startsWith('#map=');
 const snapshot=()=>JSON.stringify(items.map(({name,place,color,lines,route,batch,section})=>({name,place,color,lines,route,batch,section})));
-function store(){try{localStorage.setItem('roadmapper-items',current);return true}catch(e){return false}}
+function store(){if(linked)return true;try{localStorage.setItem('roadmapper-items',current);return true}catch(e){return false}}
 function save(){const next=snapshot();if(next!==current){undoStack.push(current);if(undoStack.length>15)undoStack.shift();current=next}return store()}
 // The invisible wide line makes the thin one easy to tap.
 function drawRoad(lines,color){return L.featureGroup([L.polyline(lines,{color,weight:2.5,opacity:1,bubblingMouseEvents:false}),L.polyline(lines,{color,weight:18,opacity:0,bubblingMouseEvents:false})]).addTo(map)}
@@ -174,7 +178,7 @@ const answers=new Map(),resting={};
 async function overpass(query){
  if(answers.has(query))return answers.get(query);
  const wait=(+(query.match(/timeout:(\d+)/)||[0,60])[1]+10)*1000;
- let tooBig=false;
+ let tooBig=false;const why=[];
  for(const [i,url] of [...SERVERS].entries()){
   // A server that refused a request gets 30 seconds of rest, as its rules ask.
   const pause=(resting[url]||0)-Date.now();
@@ -183,14 +187,14 @@ async function overpass(query){
   const stop=new AbortController(),timer=setTimeout(()=>stop.abort(),wait);
   try{
    const r=await fetch(url,{method:'POST',body:query,signal:stop.signal,referrerPolicy:'strict-origin-when-cross-origin'});
-   if(!r.ok){if(r.status===429||r.status===406)resting[url]=Date.now()+30000;continue}
+   if(!r.ok){why.push(`${new URL(url).hostname}: code ${r.status}`);if(r.status===429||r.status===406)resting[url]=Date.now()+30000;continue}
    const d=await r.json();
    // Start with whichever server last worked, and remember the answer.
    if(!d.remark){if(i&&SERVERS[0]!==url)SERVERS.reverse();answers.set(query,d);return d}
-   tooBig=true;
-  }catch(e){}finally{clearTimeout(timer)}
+   tooBig=true;why.push(`${new URL(url).hostname}: search too big`);
+  }catch(e){why.push(`${new URL(url).hostname}: ${e.name==='AbortError'?'no answer in time':'could not connect'}`)}finally{clearTimeout(timer)}
  }
- throw Error(tooBig?'That search was too big to finish. Try a shorter stretch or fewer states.':'Could not reach the map servers. Check your connection, wait a minute and try again.');
+ throw Error(tooBig?'That search was too big to finish. Try a shorter stretch or fewer states.':`Map servers failed (${why.join('; ')}).`);
 }
 document.getElementById('add').onclick=async()=>{
  let name=document.getElementById('road').value.trim(),place=document.getElementById('place').value.trim();const color=document.getElementById('color').value;
@@ -559,10 +563,57 @@ async function pickSpot(at){
 document.getElementById('connect').onclick=()=>{endTrim();map.closePopup();merging=null;connecting={};say('Tap where you start, on the side of the road you travel on.')};
 function download(blob,name){const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000)}
 document.getElementById('export').onclick=()=>{const blob=new Blob([document.documentElement.outerHTML],{type:'text/html'});download(blob,'RoadMapper.html')};
+// The link holds the roads themselves, squeezed to keep it short.
+function simplify(line){
+ if(line.length<3)return line;
+ const a=line[0],b=line[line.length-1],dx=b[0]-a[0],dy=b[1]-a[1],len=dx*dx+dy*dy;let far=0,at=0;
+ for(let i=1;i<line.length-1;i++){
+  const t=len?Math.max(0,Math.min(1,((line[i][0]-a[0])*dx+(line[i][1]-a[1])*dy)/len)):0,d=Math.hypot(line[i][0]-a[0]-t*dx,line[i][1]-a[1]-t*dy);
+  if(d>far){far=d;at=i}
+ }
+ return far>.0001?simplify(line.slice(0,at+1)).slice(0,-1).concat(simplify(line.slice(at))):[a,b];
+}
+async function pack(){
+ const data=items.map(({name,place,color,route,section,lines})=>({name,place,color,route,section,lines:lines.map(line=>{let y=0,x=0;return simplify(line).flatMap(p=>{const Y=Math.round(p[0]*1e5),X=Math.round(p[1]*1e5),d=[Y-y,X-x];y=Y;x=X;return d})})}));
+ const small=new Blob([JSON.stringify(data)]).stream().pipeThrough(new CompressionStream('deflate-raw'));
+ const bytes=new Uint8Array(await new Response(small).arrayBuffer());
+ let text='';bytes.forEach(b=>text+=String.fromCharCode(b));
+ return btoa(text).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'');
+}
+async function unpack(code){
+ const bytes=Uint8Array.from(atob(code.replace(/-/g,'+').replace(/_/g,'/')),c=>c.charCodeAt(0));
+ const data=JSON.parse(await new Response(new Blob([bytes]).stream().pipeThrough(new DecompressionStream('deflate-raw'))).text());
+ data.forEach(it=>it.lines=it.lines.map(n=>{let y=0,x=0;const line=[];for(let i=0;i<n.length;i+=2){y+=n[i];x+=n[i+1];line.push([y/1e5,x/1e5])}return line}));
+ return JSON.stringify(data);
+}
+const blankLink=()=>location.href.split('#')[0];
+async function copyLink(make,done){
+ const text=make();
+ try{
+  // Handing the clipboard a promise keeps iPhone from blocking the copy.
+  await navigator.clipboard.write([new ClipboardItem({'text/plain':text.then(t=>new Blob([t],{type:'text/plain'}))})]);say(done);
+ }catch(e){try{prompt('Copy this link:',await text)}catch(err){say('Could not make the link on this device.')}}
+}
+document.getElementById('copyblank').onclick=()=>copyLink(async()=>blankLink(),'Blank map link copied.');
+document.getElementById('copymine').onclick=()=>{
+ if(!items.length){say('Add a road first.');return}
+ copyLink(async()=>blankLink()+'#map='+await pack(),'Your map link is copied. Paste it somewhere safe, such as Notes.');
+};
+document.getElementById('keep').hidden=!linked;
+document.getElementById('keep').onclick=()=>{
+ try{
+  const mine=JSON.parse(localStorage.getItem('roadmapper-items')||'[]'),have=new Set(mine.map(x=>JSON.stringify(x.lines)));
+  localStorage.setItem('roadmapper-items',JSON.stringify(mine.concat(JSON.parse(snapshot()).filter(x=>!have.has(JSON.stringify(x.lines))))));
+  location.replace(blankLink());
+ }catch(e){say('This browser could not save the roads.')}
+};
+window.onhashchange=()=>location.reload();
+(async()=>{
 try{
- items=JSON.parse(localStorage.getItem('roadmapper-items')||'[]').filter(it=>it.lines).map(it=>({...it,layer:drawRoad(it.lines,it.color)}));
+ items=JSON.parse(linked?await unpack(location.hash.slice(5)):localStorage.getItem('roadmapper-items')||'[]').filter(it=>it.lines).map(it=>({...it,layer:drawRoad(it.lines,it.color)}));
  current=snapshot();items.forEach(addPopup);
- if(items.length){drawList();document.getElementById('fit').onclick();say('Your saved roads are back on the map.')}
-}catch(e){say('Your saved roads could not be loaded.')}
+ if(items.length){drawList();document.getElementById('fit').onclick();say(linked?'You are viewing a linked copy. Changes here are not saved unless you tap Save these roads on this device.':'Your saved roads are back on the map.')}
+}catch(e){say(linked?'That link is incomplete or damaged.':'Your saved roads could not be loaded.')}
+})();
 </script>
 </body></html>
