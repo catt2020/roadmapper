@@ -26,13 +26,13 @@ button.secondary{background:#e8eef6;color:#173b68}button.danger{background:#a92d
 </style>
 </head>
 <body>
-<header><h1>RoadMapper</h1><p>Find roads and highlight them on a map of the United States. Version 10</p></header>
+<header><h1>RoadMapper</h1><p>Find roads and highlight them on a map of the United States. Version 11</p></header>
 <main>
 <section class="panel">
 <label for="road">Road, highway, city or county name</label>
 <input id="road" type="text" placeholder="Example: Highway 31">
-<label for="place">Location (city, county or state)</label>
-<input id="place" type="text" placeholder="Example: Tennessee">
+<label for="place">Location (city, county, or one or more states)</label>
+<input id="place" type="text" placeholder="Example: Tennessee, or TN, GA, AL">
 <label for="color">Highlight color</label>
 <input id="color" type="color" value="#e53935" style="width:100%;height:42px;border:0;background:transparent">
 <div class="actions"><button id="add">Find &amp; add road</button></div>
@@ -76,8 +76,6 @@ function addPopup(it){
  it.layer.bindPopup(()=>{
   const box=document.createElement('div'),title=document.createElement('p');title.textContent=label(it);box.append(title);
   const button=(text,run)=>{const b=document.createElement('button');b.textContent=text;b.style.margin='0 6px 6px 0';b.onclick=run;box.append(b)};
-  const others=items.filter(x=>x!==it&&it.batch&&x.batch===it.batch);
-  if(others.length)button('Keep only this one',()=>removeItems(others));
   button('Trim from here',()=>startTrim(it,it.tapped));
   button('Remove',()=>removeItems([it]));
   return box;
@@ -95,6 +93,20 @@ function drawList(){
 const STATES={AL:'Alabama',AK:'Alaska',AZ:'Arizona',AR:'Arkansas',CA:'California',CO:'Colorado',CT:'Connecticut',DE:'Delaware',FL:'Florida',GA:'Georgia',HI:'Hawaii',ID:'Idaho',IL:'Illinois',IN:'Indiana',IA:'Iowa',KS:'Kansas',KY:'Kentucky',LA:'Louisiana',ME:'Maine',MD:'Maryland',MA:'Massachusetts',MI:'Michigan',MN:'Minnesota',MS:'Mississippi',MO:'Missouri',MT:'Montana',NE:'Nebraska',NV:'Nevada',NH:'New Hampshire',NJ:'New Jersey',NM:'New Mexico',NY:'New York',NC:'North Carolina',ND:'North Dakota',OH:'Ohio',OK:'Oklahoma',OR:'Oregon',PA:'Pennsylvania',RI:'Rhode Island',SC:'South Carolina',SD:'South Dakota',TN:'Tennessee',TX:'Texas',UT:'Utah',VT:'Vermont',VA:'Virginia',WA:'Washington',WV:'West Virginia',WI:'Wisconsin',WY:'Wyoming',DC:'District of Columbia'};
 // "Franklin, TN" or "TN" becomes the full state name.
 function fullState(q){return q.replace(/(^|,\s*|\s)([a-z]{2})$/i,(all,sep,c)=>STATES[c.toUpperCase()]?sep+STATES[c.toUpperCase()]:all)}
+// "TN, GA" or "Tennessee and Georgia" becomes a list of states. Anything else stays one location.
+function parsePlaces(text){
+ if(/^washington,?\s*d\.?c\.?$/i.test(text))return ['District of Columbia'];
+ const lookup=t=>STATES[t.toUpperCase()]||Object.values(STATES).find(n=>n.toLowerCase()===t.toLowerCase());
+ const found=[];
+ for(const part of text.split(/\s*(?:[,;&\/+]|\band\b)\s*/i).filter(Boolean)){
+  if(lookup(part)){found.push(lookup(part));continue}
+  const codes=part.split(/\s+/);
+  if(!codes.every(c=>STATES[c.toUpperCase()]))return [fullState(text)];
+  codes.forEach(c=>found.push(STATES[c.toUpperCase()]));
+ }
+ // A repeat such as "New York, NY" means the city.
+ return found.length&&new Set(found).size===found.length?found:[fullState(text)];
+}
 async function geocode(q){
  const u='https://nominatim.openstreetmap.org/search?format=jsonv2&addressdetails=1&countrycodes=us&limit=1&q='+encodeURIComponent(q);
  const r=await fetch(u,{headers:{'Accept-Language':'en'}});if(!r.ok)throw Error('Location search failed');return r.json();
@@ -156,35 +168,46 @@ async function overpass(query){
  return d;
 }
 document.getElementById('add').onclick=async()=>{
- let name=document.getElementById('road').value.trim(),place=fullState(document.getElementById('place').value.trim());const color=document.getElementById('color').value;
- // Also accept a state typed at the end of the first box, as in "Murfreesboro Road TN".
- const tail=name.match(/^(.*?)[,\s]+([A-Z]{2})$/);
- if(!place&&tail&&STATES[tail[2]]){name=tail[1];place=STATES[tail[2]]}
+ let name=document.getElementById('road').value.trim(),place=document.getElementById('place').value.trim();const color=document.getElementById('color').value;
+ // Also accept states typed at the end of the first box, as in "I-24 TN, GA".
+ if(!place){
+  const codes=[];let tail;
+  while((tail=name.match(/^(.*?)(?:\s*[,&]\s*|\s+and\s+|\s+)([A-Z]{2})$/))&&STATES[tail[2]]){codes.unshift(tail[2]);name=tail[1]}
+  place=codes.join(', ');
+ }
+ const places=place?parsePlaces(place):[];place=places.join(', ');
  if(!name){say('Please enter a road, city or county name.');return}
  const btn=document.getElementById('add');btn.disabled=true;say('Searching…');
  try{
-  const outline=/\d/.test(name)?null:await placeOutline([name,place].filter(Boolean).join(', '));
+  const outline=/\d/.test(name)||places.length>1?null:await placeOutline([name,place].filter(Boolean).join(', '));
   if(outline){
    const layer=drawRoad(outline,color);map.fitBounds(layer.getBounds().pad(.15));
    const area={name,place,color,lines:outline,layer};addPopup(area);items.push(area);const ok=save();drawList();say(ok?'Added the outline of that area.':'Area added, but this browser could not save it.');return;
   }
   if(!place)throw Error('Add a location, such as a state, to search for a road.');
-  const loc=await geocode(place);if(!loc.length)throw Error('Could not find that location. Try adding the state or country.');
-  const bb=loc[0].boundingbox.map(Number),south=bb[0]-.1,north=bb[1]+.1,west=bb[2]-.1,east=bb[3]+.1; // margin keeps short dips over a state line
-  const box=`(${south},${west},${north},${east})`;
-  const state=((loc[0].address||{})['ISO3166-2-lvl4']||'').split('-')[1];
-  let roads=[];
-  for(const filter of roadFilters(name,state)){
-   const data=await overpass(`[out:json][timeout:60];way["highway"]${filter}${box};out geom;`);
-   if(data.elements.length){roads=filter.startsWith('[~')?await splitRoads(data.elements,box):[{ways:data.elements}];break}
+  // Search each state in turn, then join the pieces of the same road.
+  const found=new Map();
+  for(const [i,where] of places.entries()){
+   if(places.length>1)say(`Searching ${where} (${i+1} of ${places.length})…`);
+   const loc=await geocode(where);if(!loc.length)throw Error(`Could not find ${where}.`);
+   const bb=loc[0].boundingbox.map(Number),south=bb[0]-.1,north=bb[1]+.1,west=bb[2]-.1,east=bb[3]+.1; // margin keeps short dips over a state line
+   const box=`(${south},${west},${north},${east})`;
+   const state=((loc[0].address||{})['ISO3166-2-lvl4']||'').split('-')[1];
+   for(const filter of roadFilters(name,state)){
+    const data=await overpass(`[out:json][timeout:60];way["highway"]${filter}${box};out geom;`);
+    if(!data.elements.length)continue;
+    const roads=filter.startsWith('[~')?await splitRoads(data.elements,box):[{ways:data.elements}];
+    roads.forEach(({route,ways})=>{const key=route===''?'loose '+where:route||'all';if(!found.has(key))found.set(key,{route,ways:new Map()});ways.forEach(w=>found.get(key).ways.set(w.id,w))});
+    break;
+   }
   }
   const batch=Date.now();
-  const added=roads.map(({route,ways})=>({name,place,color,route,batch,lines:ways.filter(el=>el.geometry&&el.geometry.length>1).map(el=>el.geometry.map(p=>[+p.lat.toFixed(5),+p.lon.toFixed(5)]))})).filter(it=>it.lines.length);
+  const added=[...found.values()].map(({route,ways})=>({name,place,color,route,batch,lines:[...ways.values()].filter(el=>el.geometry&&el.geometry.length>1).map(el=>el.geometry.map(p=>[+p.lat.toFixed(5),+p.lon.toFixed(5)]))})).filter(it=>it.lines.length);
   if(!added.length)throw Error('No matching road segments were found in that area. Try a shorter road name or a nearby city/county.');
   added.forEach(it=>{it.layer=drawRoad(it.lines,it.color);addPopup(it);items.push(it)});
   map.fitBounds(L.featureGroup(added.map(it=>it.layer)).getBounds().pad(.15));
   const saved=save();drawList();
-  say(!saved?'Road added, but this browser could not save it.':added.length>1?`Found ${added.length} roads by that name. Tap one on the map to keep only it.`:'Road added.');
+  say(!saved?'Road added, but this browser could not save it.':added.length>1?`Found ${added.length} roads by that name. Tap any you do not want on the map and remove it.`:'Road added.');
  }catch(e){say(e.message||'Something went wrong. Please try again.')}finally{btn.disabled=false}
 };
 document.getElementById('fit').onclick=()=>{if(items.length)map.fitBounds(L.featureGroup(items.map(x=>x.layer)).getBounds().pad(.12));else map.setView([37.8,-96],4)};
