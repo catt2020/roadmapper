@@ -26,7 +26,7 @@ button.secondary{background:#e8eef6;color:#173b68}button.danger{background:#a92d
 </style>
 </head>
 <body>
-<header><h1>RoadMapper</h1><p>Find roads and highlight them on a map of the United States. Version 9</p></header>
+<header><h1>RoadMapper</h1><p>Find roads and highlight them on a map of the United States. Version 10</p></header>
 <main>
 <section class="panel">
 <label for="road">Road, highway, city or county name</label>
@@ -42,6 +42,7 @@ button.secondary{background:#e8eef6;color:#173b68}button.danger{background:#a92d
 <div class="actions">
 <button class="secondary" id="fit">Show all</button>
 <button class="secondary" id="clear">Clear all</button>
+<button class="secondary" id="undo">Undo</button>
 </div>
 <div class="actions">
 <button class="secondary" id="export">Export map HTML</button>
@@ -61,7 +62,11 @@ const roadList=document.getElementById('roads'),statusEl=document.getElementById
 let items=[];
 function say(s){statusEl.textContent=s}
 // Save each road's shape, not the live map layer, so it can be redrawn later.
-function save(){try{localStorage.setItem('roadmapper-items',JSON.stringify(items.map(({name,place,color,lines,route,batch})=>({name,place,color,lines,route,batch}))));return true}catch(e){return false}}
+// Every change passes through save(), so it also records what Undo should go back to.
+let undoStack=[],current='[]';
+const snapshot=()=>JSON.stringify(items.map(({name,place,color,lines,route,batch})=>({name,place,color,lines,route,batch})));
+function store(){try{localStorage.setItem('roadmapper-items',current);return true}catch(e){return false}}
+function save(){const next=snapshot();if(next!==current){undoStack.push(current);if(undoStack.length>15)undoStack.shift();current=next}return store()}
 // The invisible wide line makes the thin one easy to tap.
 function drawRoad(lines,color){return L.featureGroup([L.polyline(lines,{color,weight:2.5,opacity:1,bubblingMouseEvents:false}),L.polyline(lines,{color,weight:18,opacity:0,bubblingMouseEvents:false})]).addTo(map)}
 const label=it=>[it.name+(it.route?` (${it.route})`:''),it.place].filter(Boolean).join(' — ');
@@ -74,7 +79,6 @@ function addPopup(it){
   const others=items.filter(x=>x!==it&&it.batch&&x.batch===it.batch);
   if(others.length)button('Keep only this one',()=>removeItems(others));
   button('Trim from here',()=>startTrim(it,it.tapped));
-  if(it.undo)button('Undo trim',()=>{const lines=it.undo;delete it.undo;setLines(it,lines);say('Trim undone.')});
   button('Remove',()=>removeItems([it]));
   return box;
  });
@@ -184,7 +188,14 @@ document.getElementById('add').onclick=async()=>{
  }catch(e){say(e.message||'Something went wrong. Please try again.')}finally{btn.disabled=false}
 };
 document.getElementById('fit').onclick=()=>{if(items.length)map.fitBounds(L.featureGroup(items.map(x=>x.layer)).getBounds().pad(.12));else map.setView([37.8,-96],4)};
-document.getElementById('clear').onclick=()=>{endTrim();items.forEach(x=>map.removeLayer(x.layer));items=[];save();drawList();say('All highlighted roads cleared.')};
+document.getElementById('undo').onclick=()=>{
+ endTrim();map.closePopup();
+ if(!undoStack.length){say('Nothing to undo.');return}
+ current=undoStack.pop();items.forEach(x=>map.removeLayer(x.layer));
+ items=JSON.parse(current).map(it=>({...it,layer:drawRoad(it.lines,it.color)}));items.forEach(addPopup);
+ const ok=store();drawList();say(ok?'Last change undone.':'Undone, but this browser could not save it.');
+};
+document.getElementById('clear').onclick=()=>{if(!items.length||!confirm('Are you sure you want to clear all your roads?'))return;endTrim();items.forEach(x=>map.removeLayer(x.layer));items=[];save();drawList();say('All highlighted roads cleared.')};
 document.getElementById('backup').onclick=()=>{const blob=new Blob([JSON.stringify(items.map(({name,place,color,lines,route,batch})=>({name,place,color,lines,route,batch})))],{type:'application/json'});download(blob,'roadmapper-backup.json')};
 document.getElementById('load').onclick=()=>document.getElementById('file').click();
 document.getElementById('file').onchange=async e=>{
@@ -244,8 +255,8 @@ function startTrim(it,latlng){
  const layers=parts.map((part,i)=>{
   const layer=drawRoad(part,it.color);
   layer.on('click',e=>{
-   L.DomEvent.stopPropagation(e);const before=it.lines;endTrim();it.undo=before;
-   setLines(it,parts.filter((_,j)=>j!==i).flat());say('Trimmed. Tap the road if you want to undo it.');
+   L.DomEvent.stopPropagation(e);endTrim();
+   setLines(it,parts.filter((_,j)=>j!==i).flat());say('Trimmed. Tap Undo if that was a mistake.');
   });
   return layer;
  });
@@ -306,7 +317,7 @@ function download(blob,name){const a=document.createElement('a');a.href=URL.crea
 document.getElementById('export').onclick=()=>{const blob=new Blob([document.documentElement.outerHTML],{type:'text/html'});download(blob,'RoadMapper.html')};
 try{
  items=JSON.parse(localStorage.getItem('roadmapper-items')||'[]').filter(it=>it.lines).map(it=>({...it,layer:drawRoad(it.lines,it.color)}));
- items.forEach(addPopup);
+ current=snapshot();items.forEach(addPopup);
  if(items.length){drawList();document.getElementById('fit').onclick();say('Your saved roads are back on the map.')}
 }catch(e){say('Your saved roads could not be loaded.')}
 </script>
