@@ -26,7 +26,7 @@ button.secondary{background:#e8eef6;color:#173b68}button.danger{background:#a92d
 </style>
 </head>
 <body>
-<header><h1>RoadMapper</h1><p>Find roads and highlight them on a map of the United States. Version 30</p></header>
+<header><h1>RoadMapper</h1><p>Find roads and highlight them on a map of the United States. Version 32</p></header>
 <main>
 <section class="panel">
 <label for="road">Road, highway, city or county name</label>
@@ -35,6 +35,7 @@ button.secondary{background:#e8eef6;color:#173b68}button.danger{background:#a92d
 <input id="place" type="text" placeholder="Example: TN, GA or Atlanta to South GA">
 <label for="color">Highlight color</label>
 <input id="color" type="color" value="#e53935" style="width:100%;height:42px;border:0;background:transparent">
+<button class="secondary" id="recolor" style="margin-top:6px;width:100%">Use this color on all my roads</button>
 <div class="actions"><button id="add">Find &amp; add road</button></div>
 <div id="status">Enter a road name and location, then tap Find &amp; add road.</div>
 <details style="margin:14px 0 8px">
@@ -93,8 +94,8 @@ function addPopup(it){
 function drawList(){document.getElementById('roadsummary').textContent=`Your highlighted roads (${items.length})`;
  roadList.innerHTML='';
  items.forEach((it,i)=>{
-  const li=document.createElement('li'),dot=document.createElement('span'),name=document.createElement('span'),del=document.createElement('button');
-  dot.className='swatch';dot.style.background=it.color;name.className='roadname';name.textContent=label(it);
+  const li=document.createElement('li'),dot=document.createElement('input'),name=document.createElement('span'),del=document.createElement('button');
+  dot.type='color';dot.value=it.color;dot.style.cssText='width:34px;height:34px;flex:none;padding:0;border:0;background:none';dot.onchange=()=>{endTrim();it.color=dot.value;setLines(it,it.lines);drawList();say('Color changed.')};name.className='roadname';name.textContent=label(it);
   del.className='danger';del.textContent='Remove';del.style.padding='6px 9px';del.onclick=()=>removeItems([it]);
   li.append(dot,name,del);roadList.append(li);
  });
@@ -344,10 +345,7 @@ function sectionLines(road,crossings,at){
  }
  // Include the other side of a divided road.
  const chosen=[...used];
- road.forEach(line=>line.slice(1).forEach((p,i)=>{
-  const a=line[i],mid={lat:(a[0]+p[0])/2,lng:(a[1]+p[1])/2};
-  if(!chosen.some(c=>c[0]===a&&c[1]===p)&&chosen.some(c=>distanceTo(c,mid)<60))chosen.push([a,p]);
- }));
+ chosen.push(...otherSide(road,chosen));
  return chosen;
 }
 async function addSection(way,at){
@@ -387,6 +385,20 @@ function segmentsOf(lines){
   return found;
  };
  return {all,twin};
+}
+// Every stretch of the other side whose nearest opposite is on the route, however many pieces it has.
+function otherSide(road,route){
+ const {all}=segmentsOf(road),key=(a,b)=>a.join()+'|'+b.join();
+ const on=new Set(route.flatMap(l=>[key(l[0],l[1]),key(l[1],l[0])]));
+ // Take every piece running beside the route, in either direction, so the other side has no holes.
+ const near=segmentsOf(route);
+ return all.filter(x=>!on.has(key(x.a,x.b))&&(near.twin(x)||near.twin({a:x.a,b:x.b,h:[-x.h[0],-x.h[1]]}))).map(x=>[x.a,x.b]);
+}
+function recolorAll(){
+ if(!items.length){say('Add a road first.');return}
+ const color=document.getElementById('color').value;
+ map.closePopup();items.forEach(it=>{it.color=color;map.removeLayer(it.layer);it.layer=drawRoad(it.lines,color);addPopup(it)});
+ save();drawList();say('All roads changed to this color. Tap Undo to go back.');
 }
 function removeSide(lines,start){
  const {all,twin}=segmentsOf(lines),key=p=>p.join(),from={},to={};
@@ -572,10 +584,7 @@ async function addTrip(roads,ends,color){
  const pts=ends.map(e=>[+e.lat,+e.lon]),lats=pts.map(p=>p[0]),lons=pts.map(p=>p[1]);
  const box=`(${Math.min(...lats)-.6},${Math.min(...lons)-.6},${Math.max(...lats)+.6},${Math.max(...lons)+.6})`;
  const {sets,links}=await joinedRoads(roads,box,((ends[0].address||{})['ISO3166-2-lvl4']||'').split('-')[1]);
- const all=sets.flat().concat(links),path=pathBetween(all,...pts),{all:segments,twin}=segmentsOf(sets.flat());
- const key=l=>l.join(';'),chosen=new Set(path.map(key)),byKey=new Map(segments.map(x=>[key([x.a,x.b]),x])),lines=[...path];
- // Add the other side of the highway; ramp pieces have no match here.
- path.forEach(l=>{const here=byKey.get(key(l)),other=here&&twin(here);if(other&&!chosen.has(key([other.a,other.b]))){chosen.add(key([other.a,other.b]));lines.push([other.a,other.b])}});
+ const path=pathBetween(sets.flat().concat(links),...pts),lines=path.concat(otherSide(sets.flat(),path));
  addItem(roads.join(' to '),ends.map(e=>e.name).join(' to '),color,lines);
 }
 // With only a state given, add each road across it, joined by the ramps.
@@ -616,10 +625,7 @@ async function addBetween(name,ends,color){
   const data=await overpass(`[out:json][timeout:60];way["highway"]${filter}${box};out geom;`);
   if(!data.elements.length)continue;
   const road=data.elements.filter(w=>w.geometry&&w.geometry.length>1).map(asLine);
-  const path=pathBetween(road,...pts),{all,twin}=segmentsOf(road),chosen=new Set(path.map(l=>l.join(';')));
-  const byKey=new Map(all.map(x=>[[x.a,x.b].join(';'),x]));
-  const lines=[...path];
-  path.forEach(l=>{const other=twin(byKey.get(l.join(';')));if(other&&!chosen.has([other.a,other.b].join(';'))){chosen.add([other.a,other.b].join(';'));lines.push([other.a,other.b])}});
+  const path=pathBetween(road,...pts),lines=path.concat(otherSide(road,path));
   const it={name,place:ends.map(e=>e.name).join(' to '),color,lines};it.layer=drawRoad(lines,color);addPopup(it);items.push(it);
   map.fitBounds(it.layer.getBounds().pad(.15));const ok=save();drawList();say(ok?'Added that stretch.':'Stretch added, but this browser could not save it.');return;
  }
@@ -853,6 +859,7 @@ async function picture(card,states){
  }catch(e){card.textContent='Could not make the picture. Please try again.';choice(card,'Close',closeSave)}
 }
 document.getElementById('export').onclick=mainMenu;
+document.getElementById('recolor').onclick=()=>{endTrim();recolorAll()};
 
 // The link holds the roads themselves, squeezed to keep it short.
 async function unpack(code){
