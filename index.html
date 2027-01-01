@@ -26,13 +26,13 @@ button.secondary{background:#e8eef6;color:#173b68}button.danger{background:#a92d
 </style>
 </head>
 <body>
-<header><h1>RoadMapper</h1><p>Find roads and highlight them on a map of the United States. Version 12</p></header>
+<header><h1>RoadMapper</h1><p>Find roads and highlight them on a map of the United States. Version 13</p></header>
 <main>
 <section class="panel">
 <label for="road">Road, highway, city or county name</label>
 <input id="road" type="text" placeholder="Example: Highway 31">
 <label for="place">Location (city, county, or one or more states)</label>
-<input id="place" type="text" placeholder="Example: Tennessee, or TN, GA, AL">
+<input id="place" type="text" placeholder="Example: TN, GA or Memphis-Nashville TN">
 <label for="color">Highlight color</label>
 <input id="color" type="color" value="#e53935" style="width:100%;height:42px;border:0;background:transparent">
 <div class="actions"><button id="add">Find &amp; add road</button></div>
@@ -78,6 +78,7 @@ function addPopup(it){
   const button=(text,run)=>{const b=document.createElement('button');b.textContent=text;b.style.margin='0 6px 6px 0';b.onclick=run;box.append(b)};
   button('Trim from here',()=>startTrim(it,it.tapped));
   sideChoices(it,it.tapped).forEach(s=>button(`Remove ${compass(s.h)}bound side`,()=>{setLines(it,removeSide(it.lines,s));drawList();say('Removed that side. Tap Undo if that was a mistake.')}));
+  button('Add road or exit here',()=>{map.closePopup();addAt(it.tapped)});
   button('Remove',()=>removeItems([it]));
   return box;
  });
@@ -176,6 +177,15 @@ document.getElementById('add').onclick=async()=>{
   while((tail=name.match(/^(.*?)(?:\s*[,&]\s*|\s+and\s+|\s+)([A-Z]{2})$/))&&STATES[tail[2]]){codes.unshift(tail[2]);name=tail[1]}
   place=codes.join(', ');
  }
+
+ try{
+  const ends=name&&place?await cityPair(place):null;
+  if(ends){
+   const button=document.getElementById('add');button.disabled=true;say('Searching…');
+   try{await addBetween(name,ends,color)}finally{button.disabled=false}
+   return;
+  }
+ }catch(e){say(e.message||'Something went wrong. Please try again.');return}
  const places=place?parsePlaces(place):[];place=places.join(', ');
  if(!name){say('Please enter a road, city or county name.');return}
  const btn=document.getElementById('add');btn.disabled=true;say('Searching…');
@@ -320,7 +330,8 @@ function sectionLines(road,crossings,at){
 }
 async function addSection(way,at){
  const tags=way.tags||{},route=(tags.ref||'').split(';')[0].trim(),numbered=/^[A-Z]+ \d+[A-Z]?$/.test(route);
- if(!numbered&&!tags.name){say('That road has no name or number to add.');return}
+ if(/_link$/.test(tags.highway))return addRamp(way,at);
+ if(!numbered&&!tags.name){addPiece('Unnamed road',[asLine(way)]);return}
  const safe=(tags.name||'').replace(/\\/g,'\\\\').replace(/"/g,'\\"');
  const filter=numbered?`["ref"~"(^|;) *${route} *(;|$)"]`:`["name"="${safe}"]`;
  const data=await overpass(`[out:json][timeout:60];way["highway"]${filter}(around:9000,${at.lat},${at.lng})->.road;.road out geom;node(w.road);way(bn)["highway"~"^(motorway|trunk|primary|secondary|tertiary|motorway_link|trunk_link|primary_link)$"];out geom;`);
@@ -381,20 +392,102 @@ function sideChoices(it,at){
  const other=near&&twin(near);
  return other?[near,other]:[];
 }
-let popupClosed=0,looking=false;
-map.on('popupclose',()=>popupClosed=Date.now());
-map.on('click',async e=>{
- if(trim||looking||Date.now()-popupClosed<300)return;
+function addPiece(name,lines){
+ const color=document.getElementById('color').value;
+ let it=items.find(x=>x.section&&x.name===name&&x.color===color);
+ if(it){const have=new Set(it.lines.map(l=>l.join(';')));map.removeLayer(it.layer);it.lines=it.lines.concat(lines.filter(l=>!have.has(l.join(';'))))}
+ else{it={name,place:'',color,lines,section:true};items.push(it)}
+ it.layer=drawRoad(it.lines,color);addPopup(it);
+ const ok=save();drawList();say(ok?`Added: ${name}.`:'Added, but this browser could not save it.');
+}
+// Follows a ramp back to the road it leaves and forward to the road it joins.
+async function addRamp(way,at){
+ const data=await overpass(`[out:json][timeout:30];way["highway"~"_link$"](around:2500,${at.lat},${at.lng});out geom;`);
+ const links=data.elements.filter(w=>w.geometry&&w.geometry.length>1).map(asLine),first=asLine(way),used=new Map([[first.join(';'),first]]);
+ const end=l=>l[l.length-1].join(),begin=l=>l[0].join();
+ for(const forward of [true,false]){
+  const queue=[first];
+  while(queue.length){
+   const from=queue.pop();
+   for(const l of links)if(!used.has(l.join(';'))&&(forward?begin(l)===end(from):end(l)===begin(from))){used.set(l.join(';'),l);queue.push(l)}
+  }
+ }
+ addPiece('Exit ramps',[...used.values()]);
+}
+// "Memphis-Nashville TN" or "Memphis to Atlanta, GA" names two ends of a stretch.
+async function lookupCity(q){
+ const r=await fetch('https://nominatim.openstreetmap.org/search?format=jsonv2&addressdetails=1&countrycodes=us&limit=1&q='+encodeURIComponent(q),{headers:{'Accept-Language':'en'}});
+ if(!r.ok)throw Error('Location search failed');
+ return (await r.json())[0];
+}
+async function cityPair(text){
+ const m=text.match(/^(.+?)(?:\s+to\s+|\s*[–—]\s*|\s*-\s*)(.+)$/i);
+ if(!m)return null;
+ // Keep hyphenated names such as Winston-Salem as one city.
+ if(/\S-\S/.test(text)){const whole=await lookupCity(fullState(text));if(whole&&/^(city|town|village)$/.test(whole.addresstype)&&(whole.name||'').includes('-'))return null}
+ let [,from,to]=m;
+ const state=to.match(/(?:,\s*|\s+)([a-z]{2})$/i);
+ if(state&&STATES[state[1].toUpperCase()]){to=to.slice(0,state.index)+', '+STATES[state[1].toUpperCase()];if(!from.includes(','))from+=', '+STATES[state[1].toUpperCase()]}
+ const ends=[];
+ for(const q of [fullState(from),to]){const hit=await lookupCity(q);if(!hit)throw Error(`Could not find ${q}.`);ends.push(hit)}
+ return ends;
+}
+// Shortest way along the road from one city to the other.
+function pathBetween(lines,a,b){
+ const key=p=>p.join(),next=new Map(),points=new Map();
+ const gap=(p,q)=>Math.hypot((p[1]-q[1])*111320*Math.cos(p[0]*Math.PI/180),(p[0]-q[0])*110540);
+ lines.forEach(line=>line.slice(1).forEach((q,i)=>{
+  const p=line[i];
+  for(const [x,y] of [[p,q],[q,p]]){points.set(key(x),x);if(!next.has(key(x)))next.set(key(x),[]);next.get(key(x)).push([key(y),gap(x,y),[p,q]])}
+ }));
+ const near=c=>{let min=Infinity;const d=[];points.forEach((p,k)=>{const v=gap(p,c);d.push([k,v]);min=Math.min(min,v)});return {min,keys:new Set(d.filter(x=>x[1]<=min+2000).map(x=>x[0]))}};
+ const start=near(a),goal=near(b);
+ if(start.min>30000||goal.min>30000)throw Error('That road does not come near both of those cities.');
+ const heap=[],best=new Map(),back=new Map();
+ const push=item=>{let i=heap.push(item)-1;while(i){const up=(i-1)>>1;if(heap[up][0]<=item[0])break;heap[i]=heap[up];i=up}heap[i]=item};
+ const pop=()=>{const top=heap[0],last=heap.pop();if(heap.length){let i=0;for(;;){let c=2*i+1;if(c>=heap.length)break;if(c+1<heap.length&&heap[c+1][0]<heap[c][0])c++;if(heap[c][0]>=last[0])break;heap[i]=heap[c];i=c}heap[i]=last}return top};
+ start.keys.forEach(k=>{best.set(k,0);push([0,k])});
+ while(heap.length){
+  const [d,k]=pop();if(d>best.get(k))continue;
+  if(goal.keys.has(k)){const path=[];for(let x=k;back.has(x);x=back.get(x)[0])path.push(back.get(x)[1]);return path}
+  for(const [n,len,seg] of next.get(k))if(!best.has(n)||d+len<best.get(n)){best.set(n,d+len);back.set(n,[k,seg]);push([d+len,n])}
+ }
+ throw Error('The map data has a break in that road between those cities.');
+}
+async function addBetween(name,ends,color){
+ const pts=ends.map(e=>[+e.lat,+e.lon]),states=ends.map(e=>((e.address||{})['ISO3166-2-lvl4']||'').split('-')[1]);
+ const lats=pts.map(p=>p[0]),lons=pts.map(p=>p[1]);
+ const box=`(${Math.min(...lats)-.6},${Math.min(...lons)-.6},${Math.max(...lats)+.6},${Math.max(...lons)+.6})`;
+ for(const filter of roadFilters(name,states[0])){
+  const data=await overpass(`[out:json][timeout:60];way["highway"]${filter}${box};out geom;`);
+  if(!data.elements.length)continue;
+  const road=data.elements.filter(w=>w.geometry&&w.geometry.length>1).map(asLine);
+  const path=pathBetween(road,...pts),{all,twin}=segmentsOf(road),chosen=new Set(path.map(l=>l.join(';')));
+  const byKey=new Map(all.map(x=>[[x.a,x.b].join(';'),x]));
+  const lines=[...path];
+  path.forEach(l=>{const other=twin(byKey.get(l.join(';')));if(other&&!chosen.has([other.a,other.b].join(';'))){chosen.add([other.a,other.b].join(';'));lines.push([other.a,other.b])}});
+  const it={name,place:ends.map(e=>e.name).join(' to '),color,lines};it.layer=drawRoad(lines,color);addPopup(it);items.push(it);
+  map.fitBounds(it.layer.getBounds().pad(.15));const ok=save();drawList();say(ok?'Added that stretch.':'Stretch added, but this browser could not save it.');return;
+ }
+ throw Error('Could not find that road between those cities.');
+}
+async function addAt(at){
+ if(looking)return;
  if(map.getZoom()<11){say('Zoom in closer, then tap a road to add it.');return}
- const at=e.latlng,metres=156543*Math.cos(at.lat*Math.PI/180)/2**map.getZoom(),radius=Math.round(Math.max(25,Math.min(300,metres*15)));
+ const metres=156543*Math.cos(at.lat*Math.PI/180)/2**map.getZoom(),radius=Math.round(Math.max(25,Math.min(300,metres*15)));
  looking=true;say('Looking for a road there…');
  try{
-  const data=await overpass(`[out:json][timeout:25];way["highway"~"^(motorway|trunk|primary|secondary|tertiary|unclassified|residential)(_link)?$"](around:${radius},${at.lat},${at.lng});out geom;`);
-  const ways=data.elements.filter(w=>w.geometry&&w.geometry.length>1).sort((a,b)=>distanceTo(asLine(a),at)-distanceTo(asLine(b),at));
-  if(!ways.length){say('No road found there. Try tapping right on one.');return}
+  const data=await overpass(`[out:json][timeout:25];way["highway"]["highway"!~"^(footway|path|cycleway|steps|pedestrian|platform|bridleway|corridor|proposed|construction)$"](around:${radius},${at.lat},${at.lng});out geom;`);
+  // Skip roads already highlighted, so a ramp beside one can still be picked.
+  const have=new Set(items.flatMap(it=>it.lines.flatMap(l=>l.map(p=>p.join()))));
+  const ways=data.elements.filter(w=>w.geometry&&w.geometry.length>1&&!asLine(w).every(p=>have.has(p.join()))).sort((a,b)=>distanceTo(asLine(a),at)-distanceTo(asLine(b),at));
+  if(!ways.length){say('No unhighlighted road found there.');return}
   await addSection(ways[0],at);
  }catch(err){say(err.message||'Something went wrong. Please try again.')}finally{looking=false}
-});
+}
+let popupClosed=0,looking=false;
+map.on('popupclose',()=>popupClosed=Date.now());
+map.on('click',e=>{if(!trim&&Date.now()-popupClosed>=300)addAt(e.latlng)});
 function download(blob,name){const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000)}
 document.getElementById('export').onclick=()=>{const blob=new Blob([document.documentElement.outerHTML],{type:'text/html'});download(blob,'RoadMapper.html')};
 try{
