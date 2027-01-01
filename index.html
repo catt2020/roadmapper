@@ -26,7 +26,7 @@ button.secondary{background:#e8eef6;color:#173b68}button.danger{background:#a92d
 </style>
 </head>
 <body>
-<header><h1>RoadMapper</h1><p>Find roads and highlight them on a map of the United States. Version 26</p></header>
+<header><h1>RoadMapper</h1><p>Find roads and highlight them on a map of the United States. Version 27</p></header>
 <main>
 <section class="panel">
 <label for="road">Road, highway, city or county name</label>
@@ -37,8 +37,10 @@ button.secondary{background:#e8eef6;color:#173b68}button.danger{background:#a92d
 <input id="color" type="color" value="#e53935" style="width:100%;height:42px;border:0;background:transparent">
 <div class="actions"><button id="add">Find &amp; add road</button></div>
 <div id="status">Enter a road name and location, then tap Find &amp; add road.</div>
-<h3 style="font-size:16px;margin:14px 0 4px">Your highlighted roads</h3>
+<details style="margin:14px 0 8px">
+<summary id="roadsummary" style="font-size:16px;font-weight:700;padding:8px 0;cursor:pointer">Your highlighted roads</summary>
 <ul id="roads"></ul>
+</details>
 <div class="actions">
 <button class="secondary" id="fit">Show all</button>
 <button class="secondary" id="clear">Clear all</button>
@@ -88,7 +90,7 @@ function addPopup(it){
   return box;
  });
 }
-function drawList(){
+function drawList(){document.getElementById('roadsummary').textContent=`Your highlighted roads (${items.length})`;
  roadList.innerHTML='';
  items.forEach((it,i)=>{
   const li=document.createElement('li'),dot=document.createElement('span'),name=document.createElement('span'),del=document.createElement('button');
