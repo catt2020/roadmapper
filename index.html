@@ -26,7 +26,7 @@ button.secondary{background:#e8eef6;color:#173b68}button.danger{background:#a92d
 </style>
 </head>
 <body>
-<header><h1>RoadMapper</h1><p>Find roads and highlight them on a map of the United States. Version 8</p></header>
+<header><h1>RoadMapper</h1><p>Find roads and highlight them on a map of the United States. Version 9</p></header>
 <main>
 <section class="panel">
 <label for="road">Road, highway, city or county name</label>
@@ -63,7 +63,7 @@ function say(s){statusEl.textContent=s}
 // Save each road's shape, not the live map layer, so it can be redrawn later.
 function save(){try{localStorage.setItem('roadmapper-items',JSON.stringify(items.map(({name,place,color,lines,route,batch})=>({name,place,color,lines,route,batch}))));return true}catch(e){return false}}
 // The invisible wide line makes the thin one easy to tap.
-function drawRoad(lines,color){return L.featureGroup([L.polyline(lines,{color,weight:2.5,opacity:1}),L.polyline(lines,{color,weight:18,opacity:0})]).addTo(map)}
+function drawRoad(lines,color){return L.featureGroup([L.polyline(lines,{color,weight:2.5,opacity:1,bubblingMouseEvents:false}),L.polyline(lines,{color,weight:18,opacity:0,bubblingMouseEvents:false})]).addTo(map)}
 const label=it=>[it.name+(it.route?` (${it.route})`:''),it.place].filter(Boolean).join(' — ');
 function removeItems(list){endTrim();list.forEach(x=>map.removeLayer(x.layer));items=items.filter(x=>!list.includes(x));map.closePopup();save();drawList()}
 function addPopup(it){
@@ -253,6 +253,55 @@ function startTrim(it,latlng){
  statusEl.after(cancel);trim={it,layers,cancel};
  say('Now tap the part you want to remove.');
 }
+// Tapping an unhighlighted road offers to add it.
+const asLine=w=>w.geometry.map(p=>[+p.lat.toFixed(5),+p.lon.toFixed(5)]);
+function distanceTo(line,at){
+ const kx=111320*Math.cos(at.lat*Math.PI/180),xy=p=>[(p[1]-at.lng)*kx,(p[0]-at.lat)*110540];
+ return Math.min(...line.slice(1).map((p,i)=>{const a=xy(line[i]),b=xy(p),dx=b[0]-a[0],dy=b[1]-a[1],t=Math.max(0,Math.min(1,-(a[0]*dx+a[1]*dy)/(dx*dx+dy*dy||1)));return Math.hypot(a[0]+t*dx,a[1]+t*dy)}));
+}
+function offer(at,text,buttons){
+ const box=document.createElement('div'),p=document.createElement('p');p.textContent=text;box.append(p);
+ buttons.forEach(([label,run])=>{const b=document.createElement('button');b.textContent=label;b.style.margin='0 6px 6px 0';b.onclick=()=>{map.closePopup();run()};box.append(b)});
+ L.popup().setLatLng(at).setContent(box).openOn(map);
+}
+async function addConnected(name,way,at){
+ say('Adding…');
+ try{
+  const safe=name.replace(/\\/g,'\\\\').replace(/"/g,'\\"');
+  const data=await overpass(`[out:json][timeout:60];way["highway"]["name"="${safe}"](around:20000,${at.lat},${at.lng});out geom;`);
+  const start=asLine(way)[0].join();
+  const lines=connectedParts(data.elements.filter(w=>w.geometry).map(asLine)).find(part=>part.some(l=>l.some(p=>p.join()===start)))||[asLine(way)];
+  const it={name,place:'',color:document.getElementById('color').value,lines};it.layer=drawRoad(lines,it.color);addPopup(it);items.push(it);
+  const ok=save();drawList();say(ok?'Road added.':'Road added, but this browser could not save it.');
+ }catch(e){say(e.message||'Something went wrong. Please try again.')}
+}
+async function addRoute(route,at){
+ say('Adding…');
+ try{
+  const r=await fetch(`https://nominatim.openstreetmap.org/reverse?format=jsonv2&zoom=5&lat=${at.lat}&lon=${at.lng}`,{headers:{'Accept-Language':'en'}});if(!r.ok)throw Error('Location search failed');
+  const code=(((await r.json()).address||{})['ISO3166-2-lvl4']||'').split('-')[1];
+  if(!STATES[code])throw Error('Could not tell which state that is.');
+  document.getElementById('road').value=route;document.getElementById('place').value=STATES[code];document.getElementById('add').onclick();
+ }catch(e){say(e.message||'Something went wrong. Please try again.')}
+}
+let popupClosed=0,looking=false;
+map.on('popupclose',()=>popupClosed=Date.now());
+map.on('click',async e=>{
+ if(trim||looking||Date.now()-popupClosed<300)return;
+ if(map.getZoom()<11){say('Zoom in closer, then tap a road to add it.');return}
+ const at=e.latlng,metres=156543*Math.cos(at.lat*Math.PI/180)/2**map.getZoom(),radius=Math.round(Math.max(25,Math.min(300,metres*15)));
+ looking=true;say('Looking for a road there…');
+ try{
+  const data=await overpass(`[out:json][timeout:25];way["highway"~"^(motorway|trunk|primary|secondary|tertiary|unclassified|residential)(_link)?$"](around:${radius},${at.lat},${at.lng});out geom;`);
+  const ways=data.elements.filter(w=>w.geometry&&w.geometry.length>1).sort((a,b)=>distanceTo(asLine(a),at)-distanceTo(asLine(b),at));
+  if(!ways.length){say('No road found there. Try tapping right on one.');return}
+  const way=ways[0],tags=way.tags||{},route=(tags.ref||'').split(';')[0].trim(),buttons=[];
+  if(tags.name)buttons.push([`Add ${tags.name}`,()=>addConnected(tags.name,way,at)]);
+  if(/^[A-Z]+ \d+[A-Z]?$/.test(route))buttons.push([`Add all of ${route} in this state`,()=>addRoute(route,at)]);
+  if(!buttons.length){say('That road has no name or number to add.');return}
+  say('Choose what to add on the map.');offer(at,tags.name||route,buttons);
+ }catch(err){say(err.message||'Something went wrong. Please try again.')}finally{looking=false}
+});
 function download(blob,name){const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000)}
 document.getElementById('export').onclick=()=>{const blob=new Blob([document.documentElement.outerHTML],{type:'text/html'});download(blob,'RoadMapper.html')};
 try{
