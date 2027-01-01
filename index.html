@@ -26,7 +26,7 @@ button.secondary{background:#e8eef6;color:#173b68}button.danger{background:#a92d
 </style>
 </head>
 <body>
-<header><h1>RoadMapper</h1><p>Find roads and highlight them on a map of the United States. Version 24</p></header>
+<header><h1>RoadMapper</h1><p>Find roads and highlight them on a map of the United States. Version 25</p></header>
 <main>
 <section class="panel">
 <label for="road">Road, highway, city or county name</label>
@@ -64,7 +64,7 @@ function say(s){statusEl.textContent=s}
 // Save each road's shape, not the live map layer, so it can be redrawn later.
 // Every change passes through save(), so it also records what Undo should go back to.
 let undoStack=[],current='[]';
-const linked=/^#(map|file)=/.test(location.hash);
+const linked=/^#(map|file|m)=/.test(location.hash);
 const snapshot=()=>JSON.stringify(items.map(({name,place,color,lines,route,batch,section})=>({name,place,color,lines,route,batch,section})));
 function store(){if(linked)return true;try{localStorage.setItem('roadmapper-items',current);return true}catch(e){return false}}
 function save(){const next=snapshot();if(next!==current){undoStack.push(current);if(undoStack.length>15)undoStack.shift();current=next}return store()}
@@ -627,18 +627,36 @@ function mainMenu(){
  choice(card,'Copy my map link',()=>linkMenu(card));
  choice(card,'Cancel',closeSave);
 }
-async function linkMenu(card){
- card.textContent='Making your link…';
- let link;
- try{link=location.href.split('#')[0]+'#map='+await pack()}catch(e){card.textContent='Could not make the link in this browser.';choice(card,'Close',closeSave);return}
- card.textContent='';make('p','This link shows your roads as they are right now.',card);
- const field=make('textarea','',card);field.value=link;field.readOnly=true;field.rows=3;field.style.cssText='width:100%;font-size:16px';
- const note=make('p','',card);
- choice(card,'Copy link',async()=>{
-  try{await navigator.clipboard.writeText(link);note.textContent='Copied.'}
-  catch(e){field.select();note.textContent=document.execCommand('copy')?'Copied.':'Press and hold the link, then Select All and Copy.'}
+// Short links: a copy of the roads is saved in the site owner's Firebase, and the link carries only its ID.
+const STORE='https://firestore.googleapis.com/v1/projects/roadmapper-1d8c8/databases/(default)/documents/maps';
+const STORE_KEY='AIzaSyCVsCQ1lHB22RfEOfZ5JKsIWLhUxze3DCY';
+const savedLinks=new Map();
+async function shortLink(code){
+ if(savedLinks.has(code))return savedLinks.get(code);
+ if(code.length>=200000)throw Error('This map is too large for a short link.');
+ const r=await fetch(`${STORE}?key=${STORE_KEY}`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({fields:{data:{stringValue:code}}})});
+ if(!r.ok)throw Error(`Could not save the map (code ${r.status}).`);
+ const link=location.href.split('#')[0]+'#m='+(await r.json()).name.split('/').pop();
+ savedLinks.set(code,link);return link;
+}
+function linkMenu(card){
+ card.textContent='';make('h3','Copy my map link',card);
+ make('p','This saves a copy of your roads online, where the site owner can see it. Anyone with the link can view it.',card);
+ choice(card,'Create short link',async()=>{
+  card.textContent='Making your link…';
+  let link;
+  try{link=await shortLink(await pack())}
+  catch(e){card.textContent=e.message||'Could not make the link.';choice(card,'Try again',()=>linkMenu(card));choice(card,'Close',closeSave);return}
+  card.textContent='';make('p','This link shows your roads as they are right now.',card);
+  const field=make('textarea','',card);field.value=link;field.readOnly=true;field.rows=3;field.style.cssText='width:100%;font-size:16px';
+  const note=make('p','',card);
+  choice(card,'Copy link',async()=>{
+   try{await navigator.clipboard.writeText(link);note.textContent='Copied.'}
+   catch(e){field.select();note.textContent=document.execCommand('copy')?'Copied.':'Press and hold the link, then Select All and Copy.'}
+  });
+  choice(card,'Close',closeSave);
  });
- choice(card,'Close',closeSave);
+ choice(card,'Back',mainMenu);
 }
 function statePicker(card){
  card.textContent='';make('h3','Which states?',card);
@@ -714,6 +732,13 @@ async function unpack(code){
 }
 // "#file=mymap" shows mymap.json from the same GitHub folder, which keeps the link short.
 async function linkedRoads(){
+ if(location.hash.startsWith('#m=')){
+  const id=location.hash.slice(3);
+  if(!/^[\w-]+$/.test(id))throw Error();
+  const r=await fetch(`${STORE}/${id}?key=${STORE_KEY}`);
+  if(!r.ok)throw Error();
+  return unpack((await r.json()).fields.data.stringValue);
+ }
  if(location.hash.startsWith('#map='))return unpack(location.hash.slice(5));
  const name=location.hash.slice(6);
  if(!/^[\w-]+$/.test(name))throw Error();
