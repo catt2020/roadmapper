@@ -26,7 +26,7 @@ button.secondary{background:#e8eef6;color:#173b68}button.danger{background:#a92d
 </style>
 </head>
 <body>
-<header><h1>RoadMapper</h1><p>Find roads and highlight them on a map of the United States. Version 20</p></header>
+<header><h1>RoadMapper</h1><p>Find roads and highlight them on a map of the United States. Version 21</p></header>
 <main>
 <section class="panel">
 <label for="road">Road, highway, city or county name</label>
@@ -68,7 +68,7 @@ function say(s){statusEl.textContent=s}
 // Save each road's shape, not the live map layer, so it can be redrawn later.
 // Every change passes through save(), so it also records what Undo should go back to.
 let undoStack=[],current='[]';
-const linked=location.hash.startsWith('#map=');
+const linked=/^#(map|file)=/.test(location.hash);
 const snapshot=()=>JSON.stringify(items.map(({name,place,color,lines,route,batch,section})=>({name,place,color,lines,route,batch,section})));
 function store(){if(linked)return true;try{localStorage.setItem('roadmapper-items',current);return true}catch(e){return false}}
 function save(){const next=snapshot();if(next!==current){undoStack.push(current);if(undoStack.length>15)undoStack.shift();current=next}return store()}
@@ -604,6 +604,15 @@ async function unpack(code){
  list.forEach(it=>it.lines=it.lines.map(n=>{if(old)y=x=0;const line=[];for(let i=0;i<n.length;i+=2){y+=n[i];x+=n[i+1];line.push([y/scale,x/scale])}return line}));
  return JSON.stringify(list);
 }
+// "#file=mymap" shows mymap.json from the same GitHub folder, which keeps the link short.
+async function linkedRoads(){
+ if(location.hash.startsWith('#map='))return unpack(location.hash.slice(5));
+ const name=location.hash.slice(6);
+ if(!/^[\w-]+$/.test(name))throw Error();
+ const r=await fetch(name+'.json',{cache:'no-store'});
+ if(!r.ok)throw Error();
+ return r.text();
+}
 const blankLink=()=>location.href.split('#')[0];
 async function copyLink(make,done){
  const text=make();
@@ -643,7 +652,7 @@ document.getElementById('keep').onclick=()=>{
 window.onhashchange=()=>location.reload();
 (async()=>{
 try{
- items=JSON.parse(linked?await unpack(location.hash.slice(5)):localStorage.getItem('roadmapper-items')||'[]').filter(it=>it.lines).map(it=>({...it,layer:drawRoad(it.lines,it.color)}));
+ items=JSON.parse(linked?await linkedRoads():localStorage.getItem('roadmapper-items')||'[]').filter(it=>it.lines).map(it=>({...it,layer:drawRoad(it.lines,it.color)}));
  current=snapshot();items.forEach(addPopup);
  if(items.length){drawList();document.getElementById('fit').onclick();say(linked?'You are viewing a linked copy. Changes here are not saved unless you tap Save these roads on this device.':'Your saved roads are back on the map.')}
 }catch(e){say(linked?'That link is incomplete or damaged.':'Your saved roads could not be loaded.')}
