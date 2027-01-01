@@ -26,7 +26,7 @@ button.secondary{background:#e8eef6;color:#173b68}button.danger{background:#a92d
 </style>
 </head>
 <body>
-<header><h1>RoadMapper</h1><p>Find roads and highlight them on a map of the United States. Version 18</p></header>
+<header><h1>RoadMapper</h1><p>Find roads and highlight them on a map of the United States. Version 20</p></header>
 <main>
 <section class="panel">
 <label for="road">Road, highway, city or county name</label>
@@ -564,6 +564,19 @@ document.getElementById('connect').onclick=()=>{endTrim();map.closePopup();mergi
 function download(blob,name){const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000)}
 document.getElementById('export').onclick=()=>{const blob=new Blob([document.documentElement.outerHTML],{type:'text/html'});download(blob,'RoadMapper.html')};
 // The link holds the roads themselves, squeezed to keep it short.
+// Joins pieces that continue from one another, so the link stores far fewer separate lines.
+function joinLines(lines){
+ const starts=new Map(),ends=new Set(lines.map(l=>l[l.length-1].join())),used=new Set(),out=[];
+ lines.forEach(l=>{const k=l[0].join();if(!starts.has(k))starts.set(k,[]);starts.get(k).push(l)});
+ // Begin with pieces that nothing leads into.
+ for(const first of [...lines.filter(l=>!ends.has(l[0].join())),...lines]){
+  if(used.has(first))continue;
+  used.add(first);const chain=[...first];let next;
+  while((next=(starts.get(chain[chain.length-1].join())||[]).find(l=>!used.has(l)))){used.add(next);for(let i=1;i<next.length;i++)chain.push(next[i])}
+  out.push(chain);
+ }
+ return out;
+}
 function simplify(line){
  if(line.length<3)return line;
  const a=line[0],b=line[line.length-1],dx=b[0]-a[0],dy=b[1]-a[1],len=dx*dx+dy*dy;let far=0,at=0;
@@ -571,10 +584,12 @@ function simplify(line){
   const t=len?Math.max(0,Math.min(1,((line[i][0]-a[0])*dx+(line[i][1]-a[1])*dy)/len)):0,d=Math.hypot(line[i][0]-a[0]-t*dx,line[i][1]-a[1]-t*dy);
   if(d>far){far=d;at=i}
  }
- return far>.0001?simplify(line.slice(0,at+1)).slice(0,-1).concat(simplify(line.slice(at))):[a,b];
+ return far>.0004?simplify(line.slice(0,at+1)).slice(0,-1).concat(simplify(line.slice(at))):[a,b];
 }
 async function pack(){
- const data=items.map(({name,place,color,route,section,lines})=>({name,place,color,route,section,lines:lines.map(line=>{let y=0,x=0;return simplify(line).flatMap(p=>{const Y=Math.round(p[0]*1e5),X=Math.round(p[1]*1e5),d=[Y-y,X-x];y=Y;x=X;return d})})}));
+ // Each point is stored as the small step from the point before it, to about 10 metres.
+ let y=0,x=0;
+ const data={v:2,items:items.map(({name,place,color,route,section,lines})=>({name,place,color,route,section,lines:joinLines(lines).map(line=>simplify(line).flatMap(p=>{const Y=Math.round(p[0]*1e4),X=Math.round(p[1]*1e4),d=[Y-y,X-x];y=Y;x=X;return d}))}))};
  const small=new Blob([JSON.stringify(data)]).stream().pipeThrough(new CompressionStream('deflate-raw'));
  const bytes=new Uint8Array(await new Response(small).arrayBuffer());
  let text='';bytes.forEach(b=>text+=String.fromCharCode(b));
@@ -583,8 +598,11 @@ async function pack(){
 async function unpack(code){
  const bytes=Uint8Array.from(atob(code.replace(/-/g,'+').replace(/_/g,'/')),c=>c.charCodeAt(0));
  const data=JSON.parse(await new Response(new Blob([bytes]).stream().pipeThrough(new DecompressionStream('deflate-raw'))).text());
- data.forEach(it=>it.lines=it.lines.map(n=>{let y=0,x=0;const line=[];for(let i=0;i<n.length;i+=2){y+=n[i];x+=n[i+1];line.push([y/1e5,x/1e5])}return line}));
- return JSON.stringify(data);
+ // Links made before Version 20 are a plain list, with each line starting from zero.
+ const old=Array.isArray(data),list=old?data:data.items,scale=old?1e5:1e4;
+ let y=0,x=0;
+ list.forEach(it=>it.lines=it.lines.map(n=>{if(old)y=x=0;const line=[];for(let i=0;i<n.length;i+=2){y+=n[i];x+=n[i+1];line.push([y/scale,x/scale])}return line}));
+ return JSON.stringify(list);
 }
 const blankLink=()=>location.href.split('#')[0];
 async function copyLink(make,done){
@@ -595,9 +613,24 @@ async function copyLink(make,done){
  }catch(e){try{prompt('Copy this link:',await text)}catch(err){say('Could not make the link on this device.')}}
 }
 document.getElementById('copyblank').onclick=()=>copyLink(async()=>blankLink(),'Blank map link copied.');
-document.getElementById('copymine').onclick=()=>{
+// Show the finished link first, then copy it with a fresh tap, which phones allow.
+let linkBox=null;
+document.getElementById('copymine').onclick=async()=>{
  if(!items.length){say('Add a road first.');return}
- copyLink(async()=>blankLink()+'#map='+await pack(),'Your map link is copied. Paste it somewhere safe, such as Notes.');
+ say('Making your link…');
+ let link;
+ try{link=blankLink()+'#map='+await pack()}catch(e){say('Could not make the link in this browser.');return}
+ if(linkBox)linkBox.remove();
+ linkBox=document.createElement('div');
+ const field=document.createElement('textarea');field.value=link;field.readOnly=true;field.rows=4;field.style.cssText='width:100%;font-size:16px;color:#111;background:#fff';
+ const button=(text,run)=>{const b=document.createElement('button');b.className='secondary';b.textContent=text;b.onclick=run;return b};
+ linkBox.append(field,button('Copy this link',async()=>{
+  try{await navigator.clipboard.writeText(link);say('Your map link is copied.')}
+  catch(e){field.focus();field.setSelectionRange(0,link.length);say(document.execCommand('copy')?'Your map link is copied.':'Press and hold the box, choose Select All, then Copy.')}
+ }));
+ if(navigator.share)linkBox.append(button('Share link',()=>navigator.share({url:link}).catch(()=>{})));
+ statusEl.after(linkBox);
+ say(`Your map link is ready below (${link.length.toLocaleString()} characters).`);
 };
 document.getElementById('keep').hidden=!linked;
 document.getElementById('keep').onclick=()=>{
