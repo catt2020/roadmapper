@@ -26,7 +26,7 @@ button.secondary{background:#e8eef6;color:#173b68}button.danger{background:#a92d
 </style>
 </head>
 <body>
-<header><h1>RoadMapper</h1><p>Find roads and highlight them on a map of the United States. Version 25</p></header>
+<header><h1>RoadMapper</h1><p>Find roads and highlight them on a map of the United States. Version 26</p></header>
 <main>
 <section class="panel">
 <label for="road">Road, highway, city or county name</label>
@@ -48,7 +48,6 @@ button.secondary{background:#e8eef6;color:#173b68}button.danger{background:#a92d
 </div>
 <div class="actions">
 <button class="secondary" id="export">Save map</button>
-<button class="secondary" id="listbtn">List</button>
 </div>
 <div class="small">Road data and map tiles are provided by OpenStreetMap contributors. Searches need an internet connection. Your list is saved in this browser on this device.</div>
 </section>
@@ -89,7 +88,7 @@ function addPopup(it){
   return box;
  });
 }
-function drawList(){if(listBox)drawSummary();
+function drawList(){
  roadList.innerHTML='';
  items.forEach((it,i)=>{
   const li=document.createElement('li'),dot=document.createElement('span'),name=document.createElement('span'),del=document.createElement('button');
@@ -527,12 +526,12 @@ function fill(line){
 }
 // Tap a start and an end: the route obeys one-way directions, so ramps go the right way.
 async function pickSpot(at){
- if(!connecting.from){connecting.from=at;say('Now tap where you end up, on the side of the road you travel on.');return}
+ if(!connecting.from){connecting.from=at;say('Now tap the other road, just past the interchange.');return}
  const from=connecting.from;connecting=null;
  if(map.distance(from,at)>30000){say('Those spots are too far apart. Pick two within about 18 miles.');return}
  say('Connecting…');
  try{
-  const box=`(${Math.min(from.lat,at.lat)-.03},${Math.min(from.lng,at.lng)-.03},${Math.max(from.lat,at.lat)+.03},${Math.max(from.lng,at.lng)+.03})`;
+  const box=`(${Math.min(from.lat,at.lat)-.08},${Math.min(from.lng,at.lng)-.08},${Math.max(from.lat,at.lat)+.08},${Math.max(from.lng,at.lng)+.08})`;
   const data=await overpass(`[out:json][timeout:40];way["highway"~"^(motorway|trunk|primary|secondary|tertiary|motorway_link|trunk_link|primary_link|secondary_link)$"]${box};out geom;`);
   const lines=data.elements.filter(w=>w.geometry&&w.geometry.length>1).map(w=>{
    const tags=w.tags||{},line=fill(asLine(w));
@@ -540,12 +539,18 @@ async function pickSpot(at){
    line.oneway=tags.oneway!=='no'&&(!!tags.oneway||/^motorway/.test(tags.highway));
    return line;
   });
-  const path=pathBetween(lines,[from.lat,from.lng],[at.lat,at.lng],25);
+  // Try both ways round. The wide reach covers both sides of a highway, so the tapped side does not matter.
+  const ends=[[from.lat,from.lng],[at.lat,at.lng]],routes=[];let problem;
+  for(const [a,b] of [ends,[ends[1],ends[0]]]){try{const r=pathBetween(lines,a,b,150);if(r.length)routes.push(r)}catch(e){problem=e}}
+  if(!routes.length&&problem)throw problem;
+  const miles=r=>r.reduce((sum,[p,q])=>sum+Math.hypot(q[0]-p[0],(q[1]-p[1])*Math.cos(p[0]*Math.PI/180))*69,0);
+  // A direction that needs a long loop to turn around is left out.
+  const shortest=Math.min(...routes.map(miles)),path=routes.filter(r=>miles(r)<=shortest*1.5+.3).flat();
   if(!path.length){say('Those two spots are too close together.');return}
   addPiece('Connection',path);
  }catch(e){say(e.message||'Something went wrong. Please try again.')}
 }
-document.getElementById('connect').onclick=()=>{endTrim();map.closePopup();merging=null;connecting={};say('Tap where you start, on the side of the road you travel on.')};
+document.getElementById('connect').onclick=()=>{endTrim();map.closePopup();merging=null;connecting={};say('Tap one road near the interchange.')};
 function download(blob,name){const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000)}
 // The exported page is a small viewer with the roads written inside it.
 function exportPage(){
@@ -641,7 +646,7 @@ async function shortLink(code){
 }
 function linkMenu(card){
  card.textContent='';make('h3','Copy my map link',card);
- make('p','This saves a copy of your roads online, where the site owner can see it. Anyone with the link can view it.',card);
+ make('p','This saves a copy of your roads online. Anyone with the link can view it.',card);
  choice(card,'Create short link',async()=>{
   card.textContent='Making your link…';
   let link;
@@ -706,20 +711,7 @@ async function picture(card,states){
  }catch(e){card.textContent='Could not make the picture. Please try again.';choice(card,'Close',closeSave)}
 }
 document.getElementById('export').onclick=mainMenu;
-var listBox=null;
-function drawSummary(){
- listBox.textContent='';
- if(!items.length){listBox.textContent='No roads yet.';return}
- const ol=document.createElement('ol');
- items.map(it=>[label(it),it.color]).sort((a,b)=>a[0].localeCompare(b[0],undefined,{numeric:true})).forEach(([text,color])=>{
-  const li=document.createElement('li');li.style.cssText=`padding:4px 0;border-left:6px solid ${color};padding-left:8px;margin:4px 0`;li.textContent=text;ol.append(li);
- });
- listBox.append(ol);
-}
-document.getElementById('listbtn').onclick=()=>{
- if(listBox){listBox.remove();listBox=null;return}
- listBox=document.createElement('div');drawSummary();statusEl.after(listBox);
-};
+
 // The link holds the roads themselves, squeezed to keep it short.
 async function unpack(code){
  const bytes=Uint8Array.from(atob(code.replace(/-/g,'+').replace(/_/g,'/')),c=>c.charCodeAt(0));
