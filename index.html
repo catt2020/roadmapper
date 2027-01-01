@@ -26,7 +26,7 @@ button.secondary{background:#e8eef6;color:#173b68}button.danger{background:#a92d
 </style>
 </head>
 <body>
-<header><h1>RoadMapper</h1><p>Find roads and highlight them on a map of the United States. Version 29</p></header>
+<header><h1>RoadMapper</h1><p>Find roads and highlight them on a map of the United States. Version 30</p></header>
 <main>
 <section class="panel">
 <label for="road">Road, highway, city or county name</label>
@@ -170,7 +170,7 @@ async function splitRoads(named,box){
  return roads;
 }
 // Tries a second free map server when the first is busy or unreachable.
-const SERVERS=['https://overpass-api.de/api/interpreter','https://overpass.private.coffee/api/interpreter'];
+const SERVERS=['https://overpass-api.de/api/interpreter','https://overpass.private.coffee/api/interpreter','https://maps.mail.ru/osm/tools/overpass/api/interpreter'];
 const answers=new Map(),resting={};
 async function overpass(query){
  if(answers.has(query))return answers.get(query);
@@ -187,7 +187,7 @@ async function overpass(query){
    if(!r.ok){why.push(`${new URL(url).hostname}: code ${r.status}`);if(r.status===429||r.status===406)resting[url]=Date.now()+30000;continue}
    const d=await r.json();
    // Start with whichever server last worked, and remember the answer.
-   if(!d.remark){if(i&&SERVERS[0]!==url)SERVERS.reverse();answers.set(query,d);return d}
+   if(!d.remark){if(SERVERS[0]!==url){SERVERS.splice(SERVERS.indexOf(url),1);SERVERS.unshift(url)}answers.set(query,d);return d}
    tooBig=true;why.push(`${new URL(url).hostname}: search too big`);
   }catch(e){why.push(`${new URL(url).hostname}: ${e.name==='AbortError'?'no answer in time':'could not connect'}`)}finally{clearTimeout(timer)}
  }
