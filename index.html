@@ -26,7 +26,7 @@ button.secondary{background:#e8eef6;color:#173b68}button.danger{background:#a92d
 </style>
 </head>
 <body>
-<header><h1>RoadMapper</h1><p>Find roads and highlight them on a map of the United States. Version 28</p></header>
+<header><h1>RoadMapper</h1><p>Find roads and highlight them on a map of the United States. Version 29</p></header>
 <main>
 <section class="panel">
 <label for="road">Road, highway, city or county name</label>
@@ -203,13 +203,16 @@ document.getElementById('add').onclick=async()=>{
  }
 
  try{
-  // Two roads typed together mean the place where they meet.
-  const both=splitEnds(name);
-  if(both){
-   const [last,state]=splitState(both[1]),where=state||stateName(place);
-   if(isRoad(both[0])&&isRoad(last)){say('Searching…');await interchange(both[0],last,where);return}
+  const trip=splitRoads2(name);
+  if(trip){
+   const button=document.getElementById('add');button.disabled=true;say('Searching… this can take a minute.');
+   try{
+    const ends=splitEnds(place)?await cityPair(place,[trip.roads[0],trip.roads[trip.roads.length-1]]):null;
+    if(ends)await addTrip(trip.roads,ends,color);else await addJoined(trip.roads,trip.state||stateName(place),color);
+   }finally{button.disabled=false}
+   return;
   }
-  const ends=name&&place?await cityPair(place,name):null;
+  const ends=name&&place?await cityPair(place,[name,name]):null;
   if(ends){
    const button=document.getElementById('add');button.disabled=true;say('Searching…');
    try{await addBetween(name,ends,color)}finally{button.disabled=false}
@@ -528,19 +531,59 @@ async function cityPair(text,road){
   out[i]=hit;
  }
  for(const [i,end] of ends.entries())if(!end.city){
-  out[i]=end.border?await borderPoint(road,end.border,out[1-i]):await crossingPoint(road,end.road,end.state||shared);
+  out[i]=end.border?await borderPoint(road[i],end.border,out[1-i]):await crossingPoint(road[i],end.road,end.state||shared);
  }
  return out;
 }
-// "I-85 to I-185" on its own adds the ramps where the two meet.
-async function interchange(first,second,state){
- const a=await crossingPoint(first,second,state);
- const data=await overpass(`[out:json][timeout:30];way["highway"~"^(motorway_link|trunk_link)$"](around:1500,${a.lat},${a.lon});out geom;`);
- const lines=data.elements.filter(w=>w.geometry&&w.geometry.length>1).map(asLine);
- if(!lines.length)throw Error('No ramps were found where those roads meet.');
- const it={name:`${first} to ${second}`,place:state,color:document.getElementById('color').value,lines};
- it.layer=drawRoad(lines,it.color);addPopup(it);items.push(it);map.fitBounds(it.layer.getBounds().pad(.3));
- const ok=save();drawList();say(ok?'Added the ramps between those roads.':'Ramps added, but this browser could not save them.');
+// "I-85 to I-185" is treated as one trip that changes roads where they meet.
+function splitRoads2(text){
+ const parts=text.split(/\s+to\s+|\s*[–—]\s*|\s+-\s+|-(?!\d)/i).map(t=>t.trim()).filter(Boolean);
+ if(parts.length<2)return null;
+ const [last,state]=splitState(parts[parts.length-1]);parts[parts.length-1]=last;
+ return parts.every(isRoad)?{roads:parts,state}:null;
+}
+// All the listed roads in one area, plus the ramps where each meets the next.
+async function joinedRoads(roads,box,code){
+ const sets=[];
+ for(const road of roads){
+  let lines=[];
+  for(const filter of roadFilters(road,code)){
+   const data=await overpass(`[out:json][timeout:60];way["highway"]${filter}${box};out geom;`);
+   lines=data.elements.filter(w=>w.geometry&&w.geometry.length>1).map(asLine);
+   if(lines.length)break;
+  }
+  if(!lines.length)throw Error(`Could not find ${road} in that area.`);
+  sets.push(lines);
+ }
+ let links=[];
+ for(let i=1;i<sets.length;i++){
+  const spot=meeting(sets[i-1],sets[i]);
+  if(!spot)throw Error(`${roads[i-1]} and ${roads[i]} do not seem to meet there.`);
+  const data=await overpass(`[out:json][timeout:30];way["highway"~"_link$"](around:2000,${spot[0]},${spot[1]});out geom;`);
+  links=links.concat(data.elements.filter(w=>w.geometry&&w.geometry.length>1).map(asLine));
+ }
+ return {sets,links};
+}
+function addItem(name,place,color,lines){
+ const it={name,place,color,lines};it.layer=drawRoad(lines,color);addPopup(it);items.push(it);
+ map.fitBounds(it.layer.getBounds().pad(.15));const ok=save();drawList();say(ok?'Added that trip.':'Added, but this browser could not save it.');
+}
+async function addTrip(roads,ends,color){
+ const pts=ends.map(e=>[+e.lat,+e.lon]),lats=pts.map(p=>p[0]),lons=pts.map(p=>p[1]);
+ const box=`(${Math.min(...lats)-.6},${Math.min(...lons)-.6},${Math.max(...lats)+.6},${Math.max(...lons)+.6})`;
+ const {sets,links}=await joinedRoads(roads,box,((ends[0].address||{})['ISO3166-2-lvl4']||'').split('-')[1]);
+ const all=sets.flat().concat(links),path=pathBetween(all,...pts),{all:segments,twin}=segmentsOf(sets.flat());
+ const key=l=>l.join(';'),chosen=new Set(path.map(key)),byKey=new Map(segments.map(x=>[key([x.a,x.b]),x])),lines=[...path];
+ // Add the other side of the highway; ramp pieces have no match here.
+ path.forEach(l=>{const here=byKey.get(key(l)),other=here&&twin(here);if(other&&!chosen.has(key([other.a,other.b]))){chosen.add(key([other.a,other.b]));lines.push([other.a,other.b])}});
+ addItem(roads.join(' to '),ends.map(e=>e.name).join(' to '),color,lines);
+}
+// With only a state given, add each road across it, joined by the ramps.
+async function addJoined(roads,state,color){
+ if(!state)throw Error('Add a state or a start and end, such as "GA" or "Atlanta - Columbus GA".');
+ const {box}=await stateShape(state),code=Object.keys(STATES).find(k=>STATES[k]===state);
+ const {sets,links}=await joinedRoads(roads,`(${box[0]-.1},${box[2]-.1},${box[1]+.1},${box[3]+.1})`,code);
+ addItem(roads.join(' to '),state,color,sets.flat().concat(links));
 }
 // Shortest way along the road from one city to the other.
 function pathBetween(lines,a,b,slack=2000){
