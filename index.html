@@ -26,7 +26,7 @@ button.secondary{background:#e8eef6;color:#173b68}button.danger{background:#a92d
 </style>
 </head>
 <body>
-<header><h1>RoadMapper</h1><p>Find roads and highlight them on a map of the United States. Version 22</p></header>
+<header><h1>RoadMapper</h1><p>Find roads and highlight them on a map of the United States. Version 23</p></header>
 <main>
 <section class="panel">
 <label for="road">Road, highway, city or county name</label>
@@ -47,7 +47,7 @@ button.secondary{background:#e8eef6;color:#173b68}button.danger{background:#a92d
 <button class="secondary" id="keep" hidden>Save these roads on this device</button>
 </div>
 <div class="actions">
-<button class="secondary" id="export">Export map (HTML)</button>
+<button class="secondary" id="export">Save map</button>
 <button class="secondary" id="listbtn">List</button>
 </div>
 <div class="small">Road data and map tiles are provided by OpenStreetMap contributors. Searches need an internet connection. Your list is saved in this browser on this device.</div>
@@ -276,8 +276,7 @@ roads.forEach(r=>{
 map.fitBounds(all.getBounds().pad(.1));
 <\/script></body></html>`;
 }
-document.getElementById('export').onclick=async()=>{
- if(!items.length){say('Add a road first.');return}
+const saveHtml=async()=>{
  const page=exportPage(),file=new File([page],'mymap.html',{type:'text/html'});
  // Phones save files most reliably through the share sheet.
  if(navigator.canShare&&navigator.canShare({files:[file]})){
@@ -285,6 +284,117 @@ document.getElementById('export').onclick=async()=>{
  }
  download(file,'mymap.html');say('Map exported as mymap.html.');
 };
+// The link holds a snapshot of the roads.
+function joinLines(lines){
+ const starts=new Map(),ends=new Set(lines.map(l=>l[l.length-1].join())),used=new Set(),out=[];
+ lines.forEach(l=>{const k=l[0].join();if(!starts.has(k))starts.set(k,[]);starts.get(k).push(l)});
+ for(const first of [...lines.filter(l=>!ends.has(l[0].join())),...lines]){
+  if(used.has(first))continue;
+  used.add(first);const chain=[...first];let next;
+  while((next=(starts.get(chain[chain.length-1].join())||[]).find(l=>!used.has(l)))){used.add(next);for(let i=1;i<next.length;i++)chain.push(next[i])}
+  out.push(chain);
+ }
+ return out;
+}
+function simplify(line){
+ if(line.length<3)return line;
+ const a=line[0],b=line[line.length-1],dx=b[0]-a[0],dy=b[1]-a[1],len=dx*dx+dy*dy;let far=0,at=0;
+ for(let i=1;i<line.length-1;i++){
+  const t=len?Math.max(0,Math.min(1,((line[i][0]-a[0])*dx+(line[i][1]-a[1])*dy)/len)):0,d=Math.hypot(line[i][0]-a[0]-t*dx,line[i][1]-a[1]-t*dy);
+  if(d>far){far=d;at=i}
+ }
+ return far>.0004?simplify(line.slice(0,at+1)).slice(0,-1).concat(simplify(line.slice(at))):[a,b];
+}
+async function pack(){
+ let y=0,x=0;
+ const data={v:2,items:items.map(({name,place,color,route,section,lines})=>({name,place,color,route,section,lines:joinLines(lines).map(line=>simplify(line).flatMap(p=>{const Y=Math.round(p[0]*1e4),X=Math.round(p[1]*1e4),d=[Y-y,X-x];y=Y;x=X;return d}))}))};
+ const small=new Blob([JSON.stringify(data)]).stream().pipeThrough(new CompressionStream('deflate-raw'));
+ const bytes=new Uint8Array(await new Response(small).arrayBuffer());
+ let text='';bytes.forEach(b=>text+=String.fromCharCode(b));
+ return btoa(text).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'');
+}
+// The popup that opens from Save map.
+let popup=null;
+function make(tag,text,parent){const el=document.createElement(tag);if(text)el.textContent=text;parent.append(el);return el}
+function choice(parent,text,run){const b=make('button',text,parent);b.className='secondary';b.style.cssText='width:100%;margin:5px 0';b.onclick=run;return b}
+function closeSave(){if(popup){popup.remove();popup=null}}
+function openSave(){
+ closeSave();
+ popup=document.createElement('div');popup.style.cssText='position:fixed;inset:0;z-index:5000;background:rgba(0,0,0,.5);display:flex;align-items:center;justify-content:center;padding:16px';
+ const card=make('div','',popup);card.style.cssText='background:#fff;color:#172033;border-radius:14px;padding:16px;width:100%;max-width:380px;max-height:85vh;overflow:auto';
+ document.body.append(popup);
+ return card;
+}
+function mainMenu(){
+ if(!items.length){say('Add a road first.');return}
+ const card=openSave();make('h3','Save map',card);
+ choice(card,'Picture of the whole USA',()=>picture(card,[]));
+ choice(card,'Picture of 1 to 4 states',()=>statePicker(card));
+ choice(card,'HTML map file',()=>{closeSave();saveHtml()});
+ choice(card,'Copy my map link',()=>linkMenu(card));
+ choice(card,'Cancel',closeSave);
+}
+async function linkMenu(card){
+ card.textContent='Making your link…';
+ let link;
+ try{link=location.href.split('#')[0]+'#map='+await pack()}catch(e){card.textContent='Could not make the link in this browser.';choice(card,'Close',closeSave);return}
+ card.textContent='';make('p','This link shows your roads as they are right now.',card);
+ const field=make('textarea','',card);field.value=link;field.readOnly=true;field.rows=3;field.style.cssText='width:100%;font-size:16px';
+ const note=make('p','',card);
+ choice(card,'Copy link',async()=>{
+  try{await navigator.clipboard.writeText(link);note.textContent='Copied.'}
+  catch(e){field.select();note.textContent=document.execCommand('copy')?'Copied.':'Press and hold the link, then Select All and Copy.'}
+ });
+ choice(card,'Close',closeSave);
+}
+function statePicker(card){
+ card.textContent='';make('h3','Which states?',card);
+ const field=make('input','',card);field.type='text';field.placeholder='Example: TN, GA, AL';field.style.cssText='width:100%;font-size:16px';
+ const note=make('p','',card);
+ choice(card,'Make picture',()=>{
+  const states=parsePlaces(field.value.trim()),names=Object.values(STATES);
+  if(!states.every(n=>names.includes(n))||states.length>4){note.textContent='Enter 1 to 4 states, such as TN, GA.';return}
+  picture(card,states);
+ });
+ choice(card,'Back',mainMenu);
+}
+const mercator=(lat,lon,z)=>{const size=256*2**z,s=Math.sin(lat*Math.PI/180);return [(lon+180)/360*size,(.5-Math.log((1+s)/(1-s))/(4*Math.PI))*size]};
+function tile(url){return new Promise((done,fail)=>{const img=new Image();img.crossOrigin='anonymous';img.onload=()=>done(img);img.onerror=fail;img.src=url})}
+// Draws map tiles and roads into one picture.
+async function picture(card,states){
+ card.textContent='Making your picture… this can take a moment.';
+ const open=popup;
+ try{
+  let south=24.4,north=49.5,west=-125,east=-66.9;
+  if(states.length){
+   const boxes=[];for(const s of states){const hit=await geocode(s);boxes.push(hit[0].boundingbox.map(Number))}
+   south=Math.min(...boxes.map(b=>b[0]));north=Math.max(...boxes.map(b=>b[1]));west=Math.min(...boxes.map(b=>b[2]));east=Math.max(...boxes.map(b=>b[3]));
+  }
+  let z=11,left,top,right,bottom;
+  for(;z>2;z--){[left,top]=mercator(north,west,z);[right,bottom]=mercator(south,east,z);if(right-left<=2700&&bottom-top<=2700)break}
+  left-=20;top-=20;right+=20;bottom+=20;
+  const canvas=document.createElement('canvas');canvas.width=Math.round(right-left);canvas.height=Math.round(bottom-top);
+  const g=canvas.getContext('2d'),jobs=[];
+  for(let x=Math.floor(left/256);x<=Math.floor(right/256);x++)for(let y=Math.floor(top/256);y<=Math.floor(bottom/256);y++)
+   jobs.push(tile(`https://tile.openstreetmap.org/${z}/${x}/${y}.png`).then(img=>g.drawImage(img,x*256-left,y*256-top)));
+  await Promise.all(jobs);
+  g.lineWidth=3;g.lineCap=g.lineJoin='round';
+  items.forEach(it=>{g.strokeStyle=it.color;g.beginPath();it.lines.forEach(line=>line.forEach((p,i)=>{const [x,y]=mercator(p[0],p[1],z);i?g.lineTo(x-left,y-top):g.moveTo(x-left,y-top)}));g.stroke()});
+  g.font='16px sans-serif';g.fillStyle='#000';g.textAlign='right';g.fillText('© OpenStreetMap contributors',canvas.width-8,canvas.height-8);
+  const blob=await new Promise(done=>canvas.toBlob(done,'image/png'));
+  if(popup!==open)return;
+  card.textContent='';
+  const img=make('img','',card);img.src=URL.createObjectURL(blob);img.style.width='100%';
+  make('p','Tap Save picture and choose Save Image, or press and hold the picture.',card);
+  choice(card,'Save picture',async()=>{
+   const file=new File([blob],'mymap.png',{type:'image/png'});
+   if(navigator.canShare&&navigator.canShare({files:[file]}))await navigator.share({files:[file]}).catch(()=>{});
+   else download(blob,'mymap.png');
+  });
+  choice(card,'Close',closeSave);
+ }catch(e){card.textContent='Could not make the picture. Please try again.';choice(card,'Close',closeSave)}
+}
+document.getElementById('export').onclick=mainMenu;
 var listBox=null;
 function drawSummary(){
  listBox.textContent='';
