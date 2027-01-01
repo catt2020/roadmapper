@@ -26,7 +26,7 @@ button.secondary{background:#e8eef6;color:#173b68}button.danger{background:#a92d
 </style>
 </head>
 <body>
-<header><h1>RoadMapper</h1><p>Find roads and highlight them on a map of the United States. Version 13</p></header>
+<header><h1>RoadMapper</h1><p>Find roads and highlight them on a map of the United States. Version 14</p></header>
 <main>
 <section class="panel">
 <label for="road">Road, highway, city or county name</label>
@@ -162,12 +162,21 @@ async function splitRoads(named,box){
  }
  return roads;
 }
+// Tries a second free map server when the first is busy or unreachable.
+const SERVERS=['https://overpass-api.de/api/interpreter','https://overpass.private.coffee/api/interpreter'];
 async function overpass(query){
- const r=await fetch('https://overpass-api.de/api/interpreter',{method:'POST',body:query});
- if(!r.ok)throw Error('Road search service is busy. Please try again shortly.');
- const d=await r.json();
- if(d.remark)throw Error('That search was too big to finish. Try a smaller location.');
- return d;
+ let tooBig=false;
+ for(const [i,url] of SERVERS.entries()){
+  if(i)say('The map server did not answer. Trying a backup…');
+  try{
+   const r=await fetch(url,{method:'POST',body:new URLSearchParams({data:query}),signal:AbortSignal.timeout(75000)});
+   if(!r.ok)continue;
+   const d=await r.json();
+   if(!d.remark)return d;
+   tooBig=true;
+  }catch(e){}
+ }
+ throw Error(tooBig?'That search was too big to finish. Try a shorter stretch or fewer states.':'Could not reach the map servers. Check your connection, wait a minute and try again.');
 }
 document.getElementById('add').onclick=async()=>{
  let name=document.getElementById('road').value.trim(),place=document.getElementById('place').value.trim();const color=document.getElementById('color').value;
