@@ -26,7 +26,7 @@ button.secondary{background:#e8eef6;color:#173b68}button.danger{background:#a92d
 </style>
 </head>
 <body>
-<header><h1>RoadMapper</h1><p>Find roads and highlight them on a map of the United States. Version 33</p></header>
+<header><h1>RoadMapper</h1><p>Find roads and highlight them on a map of the United States. Version 34</p></header>
 <main>
 <section class="panel">
 <label for="road">Road, highway, city or county name</label>
@@ -35,7 +35,6 @@ button.secondary{background:#e8eef6;color:#173b68}button.danger{background:#a92d
 <input id="place" type="text" placeholder="Example: TN, GA or Atlanta to South GA">
 <label for="color">Highlight color</label>
 <input id="color" type="color" value="#e53935" style="width:100%;height:42px;border:0;background:transparent">
-<button class="secondary" id="recolor" style="margin-top:6px;width:100%">Use this color on all my roads</button>
 <div class="actions"><button id="add">Find &amp; add road</button></div>
 <div id="status">Enter a road name and location, then tap Find &amp; add road.</div>
 <details style="margin:14px 0 8px">
@@ -93,7 +92,6 @@ function addPopup(it){
   sideChoices(it,it.tapped).forEach(s=>button(`Remove ${compass(s.h)}bound side`,()=>{setLines(it,removeSide(it.lines,s));drawList();say('Removed that side. Tap Undo if that was a mistake.')}));
   button('Add road or exit here',()=>{map.closePopup();addAt(it.tapped)});
   button('Merge with another road',()=>{map.closePopup();connecting=null;merging=it;say('Now tap the highlighted road to merge with this one.')});
-  button('Change to selected color',()=>{it.color=document.getElementById('color').value;setLines(it,it.lines);drawList()});
   button('Remove',()=>removeItems([it]));
   return box;
  });
@@ -965,7 +963,8 @@ async function picture(card,states){
  }catch(e){card.textContent='Could not make the picture. Please try again.';choice(card,'Close',closeSave)}
 }
 document.getElementById('export').onclick=mainMenu;
-document.getElementById('recolor').onclick=()=>{endTrim();recolorAll()};
+// Picking a color repaints every road right away.
+document.getElementById('color').onchange=()=>{endTrim();if(items.length)recolorAll()};
 
 // The link holds the roads themselves, squeezed to keep it short.
 async function unpack(code){
